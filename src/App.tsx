@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
-import { ArrowRight, CreditCard, LoaderCircle, Store, X } from 'lucide-react';
+import { ArrowRight, CreditCard, LoaderCircle, LogOut, Store, X } from 'lucide-react';
 import {
   clearTokens,
   readAccessToken,
@@ -17,6 +17,8 @@ import type { SettingsTab } from './features/settings/SettingsPage';
 const DashboardPage = lazy(() => import('./features/dashboard/DashboardPage').then((module) => ({ default: module.DashboardPage })));
 const InvoicesPage = lazy(() => import('./features/invoices/InvoicesPage').then((module) => ({ default: module.InvoicesPage })));
 const ProductsPage = lazy(() => import('./features/products/ProductsPage').then((module) => ({ default: module.ProductsPage })));
+const ServicesPage = lazy(() => import('./features/services/ServicesPage').then((module) => ({ default: module.ServicesPage })));
+const PurchasesPage = lazy(() => import('./features/purchases/PurchasesPage').then((module) => ({ default: module.PurchasesPage })));
 const SalesPage = lazy(() => import('./features/sales/SalesPage').then((module) => ({ default: module.SalesPage })));
 const SettingsPage = lazy(() => import('./features/settings/SettingsPage').then((module) => ({ default: module.SettingsPage })));
 const CustomersPage = lazy(() => import('./features/customers/CustomersPage').then((module) => ({ default: module.CustomersPage })));
@@ -25,7 +27,7 @@ const TeamPage = lazy(() => import('./features/team/TeamPage').then((module) => 
 const NotificationsPage = lazy(() => import('./features/notifications/NotificationsPage').then((module) => ({ default: module.NotificationsPage })));
 
 const WORKSPACE_KEY = 'ps_mobile_workspace_id';
-const shortcutViews = ['sales', 'products', 'cash'] as const satisfies readonly AppView[];
+const shortcutViews = ['sales', 'products', 'services', 'cash'] as const satisfies readonly AppView[];
 
 type BeforeInstallPromptEvent = Event & {
   prompt: () => Promise<void>;
@@ -239,6 +241,10 @@ export default function App() {
   if (!workspace) {
     return (
       <main className="workspace-empty">
+        <button className="workspace-empty__logout" disabled={busy} onClick={() => void handleLogout()} type="button">
+          <LogOut size={16} aria-hidden="true" />
+          <span>Terminar sessão</span>
+        </button>
         <section className="surface-card workspace-empty__card">
           <span className="auth-icon"><Store size={23} /></span>
           <p className="eyebrow">ESPAÇO DE TRABALHO</p>
@@ -257,7 +263,7 @@ export default function App() {
 
   const currentMembership = profile.workspaces.find((item) => item.workspace_id === workspaceId);
   const role = currentMembership?.role || 'seller';
-  const activeView = !profile.is_admin && role === 'seller' && !['sales', 'products', 'cash', 'notifications'].includes(view)
+  const activeView = !profile.is_admin && role === 'seller' && !['sales', 'products', 'services', 'cash', 'notifications'].includes(view)
     ? 'sales'
     : view;
 
@@ -285,13 +291,15 @@ export default function App() {
       {busy && <div className="global-busy"><LoaderCircle className="spin" size={16} /> A atualizar…</div>}
       {activeView === 'overview' && <DashboardPage key={workspaceId} onNavigate={setView} workspace={workspace} workspaceId={workspaceId} />}
       {activeView === 'products' && <ProductsPage key={workspaceId} canManage={role !== 'seller'} currency={workspace.currency} workspaceId={workspaceId} />}
+      {activeView === 'services' && <ServicesPage key={workspaceId} canManage={role !== 'seller'} currency={workspace.currency} workspaceId={workspaceId} />}
+      {activeView === 'purchases' && role !== 'seller' && <PurchasesPage key={workspaceId} currency={workspace.currency} workspaceId={workspaceId} />}
       {activeView === 'sales' && <SalesPage key={workspaceId} canCancel={role !== 'seller'} currency={workspace.currency} workspaceId={workspaceId} />}
       {activeView === 'customers' && role !== 'seller' && <CustomersPage canManage key={workspaceId} workspaceId={workspaceId} />}
       {activeView === 'cash' && <CashPage canViewHistory={role !== 'seller'} currency={workspace.currency} key={workspaceId} workspaceId={workspaceId} />}
-      {activeView === 'team' && role !== 'seller' && <TeamPage canEditMembers={role === 'owner'} canInvite={role === 'owner' || role === 'manager'} key={workspaceId} onMembershipAccepted={loadSession} workspaceId={workspaceId} />}
+      {activeView === 'team' && role !== 'seller' && <TeamPage canEditMembers={role === 'owner'} key={workspaceId} onMembershipAccepted={loadSession} workspaceId={workspaceId} />}
       {activeView === 'notifications' && <NotificationsPage />}
       {activeView === 'invoices' && <InvoicesPage key={workspaceId} workspaceId={workspaceId} />}
-      {activeView === 'settings' && <SettingsPage canManageWorkspace={role === 'owner'} initialTab={settingsTab} key={workspaceId} onProfileUpdated={setProfile} onWorkspaceUpdated={setWorkspace} profile={profile} workspace={workspace} workspaceId={workspaceId} />}
+      {activeView === 'settings' && <SettingsPage canManageWorkspace={role === 'owner'} initialTab={settingsTab} key={workspaceId} onMembershipAccepted={loadSession} onProfileUpdated={setProfile} onWorkspaceUpdated={setWorkspace} profile={profile} role={role} workspace={workspace} workspaceId={workspaceId} />}
       </Suspense>
       {billingRequired && (
         <div className="modal-backdrop" role="presentation">

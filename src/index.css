@@ -2,7 +2,7 @@
 
 @layer base {
   html {
-    background: #f8fafc;
+    background: #f4f9ff;
   }
 
   body {
@@ -19,7 +19,7 @@
   }
 
   :focus-visible {
-    outline: 3px solid rgb(0 86 214 / 28%);
+    outline: 3px solid rgb(23 105 224 / 32%);
     outline-offset: 2px;
   }
 }
@@ -35,7 +35,7 @@
   }
 
   .app-surface {
-    background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%);
+    background: linear-gradient(180deg, #ffffff 0%, #f2f7ff 100%);
   }
 
   .modal-backdrop {

@@ -1,0 +1,246 @@
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Edit3, Plus, Search, Trash2, Wrench } from 'lucide-react';
+import {
+  createService,
+  deactivateService,
+  listServices,
+  updateService,
+  type Service,
+  type ServiceInput,
+} from '../../api/psMobile';
+import { Feedback, formatDate, formatMoney, PageHeading } from '../../components/feedback/Feedback';
+
+const newService = (): ServiceInput => ({
+  name: '',
+  code: '',
+  price_cents: 0,
+  tax_code: 'NOR',
+  tax_percentage_bps: 1400,
+  tax_exemption_code: '',
+});
+
+const toInputAmount = (value: number) => (value / 100).toFixed(2);
+
+const normalizeNumber = (value: string) => {
+  let cleaned = value.replace(/[^\d.,]/g, '');
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    const decimal = cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.') ? ',' : '.';
+    cleaned = cleaned.replace(decimal === ',' ? /\./g : /,/g, '').replace(decimal, '.');
+  } else {
+    const separator = cleaned.includes(',') ? ',' : cleaned.includes('.') ? '.' : '';
+    if (separator) {
+      const parts = cleaned.split(separator);
+      if (parts.length === 2 && parts[1].length === 3 && parts[0].length <= 3) cleaned = parts.join('');
+      else if (separator === ',') cleaned = cleaned.replace(',', '.');
+    }
+  }
+  return Number(cleaned);
+};
+
+const parseAmount = (value: string) => {
+  const parsed = normalizeNumber(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+
+export function ServicesPage({
+  workspaceId,
+  currency,
+  canManage,
+}: {
+  workspaceId: string;
+  currency: string;
+  canManage: boolean;
+}) {
+  const [services, setServices] = useState<Service[]>([]);
+  const [search, setSearch] = useState('');
+  const [editing, setEditing] = useState<Service | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
+  const [form, setForm] = useState<ServiceInput>(newService());
+  const [priceText, setPriceText] = useState(() => toInputAmount(newService().price_cents));
+  const [taxText, setTaxText] = useState(() => toInputAmount(newService().tax_percentage_bps));
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [loading, setLoading] = useState(true);
+
+  const load = async () => {
+    setError('');
+    setLoading(true);
+    try {
+      const page = await listServices(workspaceId);
+      setServices(page.items);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível carregar os serviços.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => { void load(); }, [workspaceId]);
+
+  const filtered = useMemo(() => {
+    const term = search.trim().toLocaleLowerCase();
+    return services.filter((service) => !term || service.name.toLocaleLowerCase().includes(term) || service.code?.toLocaleLowerCase().includes(term));
+  }, [services, search]);
+
+  const resetForm = () => {
+    const fresh = newService();
+    setEditing(null);
+    setForm(fresh);
+    setPriceText(toInputAmount(fresh.price_cents));
+    setTaxText(toInputAmount(fresh.tax_percentage_bps));
+  };
+
+  const startCreate = () => {
+    resetForm();
+    setError('');
+    setNotice('');
+    setFormOpen(true);
+  };
+
+  const closeForm = () => {
+    resetForm();
+    setFormOpen(false);
+    setError('');
+  };
+
+  const startEdit = (service: Service) => {
+    resetForm();
+    setEditing(service);
+    setFormOpen(true);
+    setForm({
+      name: service.name,
+      code: service.code || '',
+      price_cents: service.price_cents,
+      tax_code: service.tax_code,
+      tax_percentage_bps: service.tax_percentage_bps,
+      tax_exemption_code: service.tax_exemption_code || '',
+    });
+    setPriceText(toInputAmount(service.price_cents));
+    setTaxText(toInputAmount(service.tax_percentage_bps));
+    setError('');
+    setNotice('');
+  };
+
+  const save = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    void (async () => {
+      setBusy(true);
+      setError('');
+      setNotice('');
+      try {
+        const payload = {
+          ...form,
+          name: form.name.trim(),
+          code: form.code?.trim() || undefined,
+          tax_exemption_code: form.tax_exemption_code?.trim() || undefined,
+        };
+        if (editing) await updateService(workspaceId, editing.id, payload);
+        else await createService(workspaceId, payload);
+        setNotice(editing ? 'Serviço atualizado.' : 'Serviço adicionado ao catálogo.');
+        closeForm();
+        await load();
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Não foi possível guardar o serviço.');
+      } finally {
+        setBusy(false);
+      }
+    })();
+  };
+
+  const archive = async (service: Service) => {
+    if (!window.confirm(`Desativar “${service.name}”? O histórico de vendas será preservado.`)) return;
+    setError('');
+    setNotice('');
+    try {
+      await deactivateService(workspaceId, service.id);
+      setServices((items) => items.filter((item) => item.id !== service.id));
+      setNotice('Serviço desativado; o histórico de vendas foi mantido.');
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível desativar o serviço.');
+    }
+  };
+
+  const setField = <K extends keyof ServiceInput>(key: K, value: ServiceInput[K]) => {
+    setForm((current) => ({ ...current, [key]: value }));
+  };
+
+  return (
+    <div className="page-stack">
+      <PageHeading
+        eyebrow="CATÁLOGO"
+        title="Serviços"
+        description="Gerencie os preços e impostos dos serviços que podem ser faturados nas vendas."
+        action={canManage ? <button className="button button--primary" type="button" onClick={startCreate}><Plus size={17} /> Novo serviço</button> : undefined}
+      />
+      {error && <Feedback message={error} />}
+      {notice && <Feedback kind="success" message={notice} />}
+
+      {canManage && formOpen && <section className="surface-card product-editor">
+        <div className="section-heading">
+          <div>
+            <h2>{editing ? 'Editar serviço' : 'Adicionar serviço'}</h2>
+            <p>Os valores são guardados no PS-Mobile e utilizados no cálculo das vendas.</p>
+          </div>
+          <button className="button button--subtle" type="button" onClick={closeForm}>{editing ? 'Cancelar edição' : 'Cancelar'}</button>
+        </div>
+        <form className="form-grid" onSubmit={save}>
+          <Field label="Nome do serviço" wide>
+            <input maxLength={200} onChange={(event) => setField('name', event.target.value)} required value={form.name} />
+          </Field>
+          <Field label="Código / referência">
+            <input maxLength={64} onChange={(event) => setField('code', event.target.value)} value={form.code || ''} />
+          </Field>
+          <Field label={`Preço (${currency})`}>
+            <input inputMode="decimal" onChange={(event) => { setPriceText(event.target.value); setField('price_cents', Math.round(parseAmount(event.target.value) * 100)); }} onBlur={() => setPriceText(toInputAmount(form.price_cents))} required type="text" value={priceText} />
+          </Field>
+          <Field label="Código fiscal">
+            <select onChange={(event) => setField('tax_code', event.target.value)} value={form.tax_code}>
+              <option value="NOR">NOR — Tributação normal</option>
+              <option value="NS">NS — Não sujeito</option>
+              <option value="ISE">ISE — Isento</option>
+            </select>
+          </Field>
+          <Field label="IVA (%)">
+            <input inputMode="decimal" onChange={(event) => { setTaxText(event.target.value); setField('tax_percentage_bps', Math.round(parseAmount(event.target.value) * 100)); }} onBlur={() => setTaxText(toInputAmount(form.tax_percentage_bps))} type="text" value={taxText} />
+          </Field>
+          <Field label="Código de isenção">
+            <input maxLength={10} onChange={(event) => setField('tax_exemption_code', event.target.value)} value={form.tax_exemption_code || ''} />
+          </Field>
+          <div className="form-actions">
+            <button className="button button--primary" disabled={busy} type="submit">{busy ? 'A guardar…' : editing ? 'Guardar alterações' : 'Adicionar serviço'}</button>
+          </div>
+        </form>
+      </section>}
+
+      <section className="surface-card">
+        <div className="section-heading section-heading--wrap">
+          <div><h2>Catálogo ativo <span className="count-pill">{services.length}</span></h2><p>Serviços disponíveis para registo de vendas.</p></div>
+          <label className="search-field"><Search size={17} /><input aria-label="Pesquisar serviços" onChange={(event) => setSearch(event.target.value)} placeholder="Pesquisar por nome ou código" value={search} /></label>
+        </div>
+        {loading ? <div className="loading-panel">A carregar serviços…</div> : filtered.length ? (
+          <div className="table-scroll">
+            <table className="data-table">
+              <thead><tr><th>Serviço</th><th>Preço</th><th>IVA</th><th>Criado</th>{canManage && <th><span className="sr-only">Ações</span></th>}</tr></thead>
+              <tbody>
+                {filtered.map((service) => (
+                  <tr key={service.id}>
+                    <td><span className="product-table-identity"><span className="product-table-placeholder"><Wrench size={16} /></span><span><span className="table-primary">{service.name}</span><small className="table-secondary">{service.code || 'Sem código'}</small></span></span></td>
+                    <td>{formatMoney(service.price_cents, currency)}</td>
+                    <td>{service.tax_percentage_bps / 100}% · {service.tax_code}</td>
+                    <td>{formatDate(service.created_at)}</td>
+                    {canManage && <td><div className="table-actions"><button className="icon-button" onClick={() => startEdit(service)} title={`Editar ${service.name}`} type="button"><Edit3 size={16} /></button><button className="icon-button icon-button--danger" onClick={() => void archive(service)} title={`Desativar ${service.name}`} type="button"><Trash2 size={16} /></button></div></td>}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : <div className="empty-state"><span><Wrench size={20} /></span><strong>{search ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search ? 'Altere os termos da pesquisa.' : 'Adicione o primeiro serviço para o incluir nas vendas.'}</p></div>}
+      </section>
+    </div>
+  );
+}
+
+function Field({ label, wide = false, children }: { label: string; wide?: boolean; children: ReactNode }) {
+  return <label className={`form-field${wide ? ' form-field--wide' : ''}`}><span>{label}</span>{children}</label>;
+}
