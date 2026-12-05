@@ -1,13 +1,15 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
-import { Building2, CreditCard, FileText, LockKeyhole, Save, ShieldCheck, Trash2, Upload, UserRound } from 'lucide-react';
-import { deleteWorkspaceLogo, disableTwoFactor, enableTwoFactor, getFiscalSettings, getTwoFactorStatus, requestTwoFactorDisable, setupTwoFactor, updateFiscalSettings, updateWorkspace, uploadWorkspaceLogo, type FiscalSettings, type TwoFactorStatus, type UserProfile, type Workspace } from '../../api/psMobile';
+import { Building2, CreditCard, FileText, LockKeyhole, Save, ShieldCheck, Trash2, Upload, UserPlus, UserRound, UsersRound } from 'lucide-react';
+import { deleteWorkspaceLogo, disableTwoFactor, enableTwoFactor, getFiscalSettings, getTwoFactorStatus, requestTwoFactorDisable, setupTwoFactor, updateFiscalSettings, updateWorkspace, uploadWorkspaceLogo, type FiscalSettings, type TwoFactorStatus, type UserProfile, type Workspace, type WorkspaceMember } from '../../api/psMobile';
 import type { LoginChallenge } from '../../api/client';
 import { Feedback, PageHeading } from '../../components/feedback/Feedback';
 import { mediaUrl } from '../../api/client';
 import { AccountSettings } from './AccountSettings';
 import { BillingSettings } from './BillingSettings';
+import { EmployeeModal } from './EmployeeModal';
+import { TeamPage } from '../team/TeamPage';
 
-export type SettingsTab = 'workspace' | 'fiscal' | 'billing' | 'account' | 'security';
+export type SettingsTab = 'workspace' | 'fiscal' | 'billing' | 'account' | 'team' | 'security';
 
 export function SettingsPage({
   workspace,
@@ -17,6 +19,8 @@ export function SettingsPage({
   profile,
   onProfileUpdated,
   initialTab,
+  role,
+  onMembershipAccepted,
 }: {
   workspace: Workspace;
   workspaceId: string;
@@ -25,6 +29,8 @@ export function SettingsPage({
   profile: UserProfile;
   onProfileUpdated: (profile: UserProfile) => void;
   initialTab: SettingsTab;
+  role: 'owner' | 'manager' | 'seller';
+  onMembershipAccepted: () => Promise<void>;
 }) {
   const [settings, setSettings] = useState<FiscalSettings | null>(null);
   const [twoFactor, setTwoFactor] = useState<TwoFactorStatus | null>(null);
@@ -38,6 +44,7 @@ export function SettingsPage({
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const [logoBusy, setLogoBusy] = useState(false);
+  const [employeeOpen, setEmployeeOpen] = useState(false);
   const [tab, setTab] = useState<SettingsTab>(initialTab);
 
   useEffect(() => setTab(initialTab), [initialTab]);
@@ -182,6 +189,7 @@ export function SettingsPage({
         <SettingsTabButton active={tab === 'fiscal'} icon={<FileText size={16} />} label="Fiscal" onClick={() => setTab('fiscal')} />
         {canManageWorkspace && <SettingsTabButton active={tab === 'billing'} icon={<CreditCard size={16} />} label="Plano e subscrição" onClick={() => setTab('billing')} />}
         <SettingsTabButton active={tab === 'account'} icon={<UserRound size={16} />} label="Conta" onClick={() => setTab('account')} />
+        {role !== 'seller' && <SettingsTabButton active={tab === 'team'} icon={<UsersRound size={16} />} label="Equipa" onClick={() => setTab('team')} />}
         <SettingsTabButton active={tab === 'security'} icon={<ShieldCheck size={16} />} label="Segurança" onClick={() => setTab('security')} />
       </nav>
 
@@ -200,6 +208,16 @@ export function SettingsPage({
           </fieldset>
         </form>
       </section>
+
+      {canManageWorkspace && (
+      <section className="surface-card">
+        <div className="section-heading">
+          <div className="section-heading__title"><span className="row-icon row-icon--violet"><UserPlus size={18} /></span><div><h2>Funcionários</h2><p>Cadastre uma conta e defina logo as permissões de trabalho.</p></div></div>
+          <button className="button button--primary" onClick={() => setEmployeeOpen(true)} type="button"><UserPlus size={16} /> Adicionar funcionário</button>
+        </div>
+        <p className="form-hint">O funcionário pode registar vendas; as permissões definidas controlam o catálogo, stock, cancelamentos, relatórios e convites. Pode ajustar estes acessos depois na página Equipa.</p>
+      </section>
+      )}
 
       <section className="surface-card">
         <div className="section-heading">
@@ -253,6 +271,14 @@ export function SettingsPage({
 
       {tab === 'billing' && canManageWorkspace && <BillingSettings workspaceId={workspaceId} canManage />}
       {tab === 'account' && <AccountSettings profile={profile} onProfileUpdated={onProfileUpdated} />}
+      {tab === 'team' && role !== 'seller' && (
+        <TeamPage
+          canEditMembers={role === 'owner'}
+          embedded
+          onMembershipAccepted={onMembershipAccepted}
+          workspaceId={workspaceId}
+        />
+      )}
 
       {tab === 'security' && (
       <section className="surface-card security-card">
@@ -287,6 +313,16 @@ export function SettingsPage({
         )}
       </section>
       )}
+
+      <EmployeeModal
+        workspaceId={workspaceId}
+        open={employeeOpen}
+        onClose={() => setEmployeeOpen(false)}
+        onCreated={(member: WorkspaceMember) => {
+          setError('');
+          setNotice(`${member.full_name} foi adicionado à equipa.`);
+        }}
+      />
     </div>
   );
 }

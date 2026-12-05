@@ -8,25 +8,27 @@ import {
   LayoutDashboard,
   LogOut,
   MoreHorizontal,
-  UsersRound,
   UserRound,
   Settings2,
   ShieldCheck,
   ShoppingCart,
+  Truck,
+  Wrench,
 } from 'lucide-react';
 import type { Membership } from '../../api/psMobile';
 import { BrandAttribution } from '../branding/BrandAttribution';
 import { mediaUrl } from '../../api/client';
 
-export type AppView = 'overview' | 'products' | 'sales' | 'invoices' | 'customers' | 'cash' | 'team' | 'notifications' | 'settings';
+export type AppView = 'overview' | 'products' | 'services' | 'purchases' | 'sales' | 'invoices' | 'customers' | 'cash' | 'team' | 'notifications' | 'settings';
 
 const navigation: Array<{ id: AppView; label: string; icon: typeof LayoutDashboard }> = [
   { id: 'overview', label: 'Visão geral', icon: LayoutDashboard },
   { id: 'sales', label: 'Vendas', icon: ShoppingCart },
   { id: 'products', label: 'Produtos', icon: Boxes },
+  { id: 'services', label: 'Serviços', icon: Wrench },
+  { id: 'purchases', label: 'Compras', icon: Truck },
   { id: 'customers', label: 'Clientes', icon: UserRound },
   { id: 'cash', label: 'Caixa', icon: Banknote },
-  { id: 'team', label: 'Equipa', icon: UsersRound },
   { id: 'notifications', label: 'Notificações', icon: Bell },
   { id: 'invoices', label: 'Documentos fiscais', icon: FileText },
   { id: 'settings', label: 'Definições', icon: Settings2 },
@@ -65,7 +67,7 @@ export function AppShell({
 }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const visibleNavigation = role === 'seller'
-    ? navigation.filter(({ id }) => id === 'sales' || id === 'products' || id === 'cash' || id === 'notifications')
+    ? navigation.filter(({ id }) => id === 'sales' || id === 'products' || id === 'services' || id === 'cash' || id === 'notifications')
     : navigation;
   const mobilePrimaryIds: AppView[] = ['overview', 'sales', 'products', 'cash'];
   const mobilePrimaryNavigation = visibleNavigation.filter(({ id }) => mobilePrimaryIds.includes(id));
@@ -128,6 +130,10 @@ export function AppShell({
               <span>{label}</span>
             </button>
           ))}
+          <button type="button" className="nav-link nav-link--logout" onClick={onLogout}>
+            <LogOut size={19} strokeWidth={1.8} aria-hidden="true" />
+            <span>Terminar sessão</span>
+          </button>
         </nav>
 
         <div className="sidebar-bottom">
@@ -141,10 +147,6 @@ export function AppShell({
             </span>
             <ShieldCheck size={17} aria-label="Conta protegida" />
           </div>
-          <button type="button" className="nav-link nav-link--logout" onClick={onLogout}>
-            <LogOut size={18} aria-hidden="true" />
-            <span>Terminar sessão</span>
-          </button>
         </div>
       </aside>
 
@@ -194,6 +196,10 @@ export function AppShell({
                 <span>{label === 'Documentos fiscais' ? 'Faturas' : label}</span>
               </button>
             ))}
+            <button className="mobile-more-item" onClick={onLogout} type="button">
+              <LogOut size={19} aria-hidden="true" />
+              <span>Terminar sessão</span>
+            </button>
             {!isInstalled && (
               <>
                 <button className="mobile-more-item" onClick={onInstallApp} type="button">

@@ -52,7 +52,7 @@ export function DashboardPage({
     return () => { active = false; };
   }, [workspaceId]);
 
-  const lowStock = products.filter((product) => product.track_stock && product.stock_quantity <= product.min_stock);
+  const lowStock = products.filter((product) => product.track_stock === true && (product.stock_quantity ?? 0) <= (product.min_stock ?? 0));
   const latestInvoices = invoices.slice(0, 5);
 
   return (

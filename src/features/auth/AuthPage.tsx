@@ -1,17 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowLeft, ArrowRight, Eye, EyeOff, KeyRound, MailCheck, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Eye, EyeOff, KeyRound, MailCheck, ShieldCheck, Smartphone } from 'lucide-react';
 import {
   isLoginChallenge,
   SessionChallengeRequiredError,
   type LoginChallenge,
   type TokenResponse,
 } from '../../api/client';
-import { login, loginWithFacebook, loginWithGoogle, register, resendEmailVerification, verifyEmail, verifyLogin } from '../../api/psMobile';
+import { login, loginWithFacebook, loginWithGoogle, register, requestPhoneCode, resendEmailVerification, verifyEmail, verifyLogin, verifyPhone } from '../../api/psMobile';
 import { Feedback } from '../../components/feedback/Feedback';
 import { BrandAttribution } from '../../components/branding/BrandAttribution';
 import { SocialLoginButtons } from './SocialLoginButtons';
 
-type AuthMode = 'login' | 'register' | 'verify';
+type AuthMode = 'login' | 'register' | 'verify' | 'phone';
 
 export function AuthPage({
   onAuthenticated,
@@ -29,6 +29,13 @@ export function AuthPage({
   const [password, setPassword] = useState('');
   const [referralCode, setReferralCode] = useState('');
   const [verificationToken, setVerificationToken] = useState('');
+  const [phone, setPhone] = useState('');
+  const [phoneCode, setPhoneCode] = useState('');
+  const [phoneCodeSent, setPhoneCodeSent] = useState(false);
+  const [phoneDebugCode, setPhoneDebugCode] = useState('');
+  const [phoneCreateAccount, setPhoneCreateAccount] = useState(false);
+  const [phoneName, setPhoneName] = useState('');
+  const [phoneWorkspace, setPhoneWorkspace] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -76,6 +83,48 @@ export function AuthPage({
     }
   };
 
+  const showMode = (next: AuthMode) => {
+    setMode(next);
+    setError('');
+    setNotice('');
+    setPhoneCodeSent(false);
+    setPhoneCode('');
+    setPhoneDebugCode('');
+  };
+
+  const requestPhoneSms = () => run(async () => {
+    if (phone.trim().length < 9) throw new Error('Introduza um número de telemóvel válido.');
+    if (phoneCreateAccount && phoneName.trim().length < 2) throw new Error('Introduza o nome completo para criar a conta.');
+    const result = await requestPhoneCode(phone.trim());
+    setPhoneCode('');
+    setPhoneDebugCode(result.debug_code || '');
+    setPhoneCodeSent(true);
+    setNotice(`Código enviado por SMS. Válido por ${Math.ceil(result.expires_in_secs / 60)} minuto(s).`);
+  });
+
+  const verifyPhoneSms = () => run(async () => {
+    if (phoneCode.trim().length !== 6) throw new Error('Introduza o código de seis dígitos.');
+    const result = await verifyPhone({
+      phone: phone.trim(),
+      code: phoneCode.trim(),
+      ...(phoneCreateAccount ? {
+        full_name: phoneName.trim(),
+        workspace_name: phoneWorkspace.trim() || undefined,
+        referral_code: referralCode || undefined,
+      } : {}),
+    });
+    if (isLoginChallenge(result)) {
+      setChallenge(result);
+      setChallengeCode('');
+      setNotice(`Código enviado por ${result.channel === 'email' ? 'e-mail' : 'SMS'}.`);
+      return;
+    }
+    setPhoneCodeSent(false);
+    setPhoneCode('');
+    setPhoneDebugCode('');
+    onAuthenticated(result.tokens);
+  });
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     void run(async () => {
@@ -90,10 +139,15 @@ export function AuthPage({
         const result = await register({
           full_name: fullName.trim(),
           email: email.trim(),
+          phone: phone.trim() || undefined,
           password,
           workspace_name: workspaceName.trim(),
           referral_code: referralCode || undefined,
         });
+        if (result.email_verified) {
+          onAuthenticated(result.tokens);
+          return;
+        }
         setVerificationToken(result.email_verification_token || '');
         setMode('verify');
         setNotice('Conta criada. Confirme o e-mail enviado para ativar o acesso.');
@@ -156,7 +210,7 @@ export function AuthPage({
           <p>Produtos, vendas e documentos fiscais num espaço seguro, ligados à sua conta PS-Mobile.</p>
           <div className="auth-proof">
             <span className="auth-proof__icon"><MailCheck size={20} /></span>
-            <span><strong>Proteção da conta integrada</strong><small>Verificação de e-mail e autenticação de dois fatores</small></span>
+            <span><strong>Proteção da conta integrada</strong><small>Verificação por e-mail, telemóvel e dois fatores</small></span>
           </div>
         </div>
         <p className="auth-visual__footer">PS-Mobile · Gestão para negócios em Angola</p>
@@ -200,14 +254,16 @@ export function AuthPage({
                 <img alt="" className="brand__mark brand__mark--image" decoding="async" src="/brand/ps-mobile.webp" />
                 <strong>Faturas</strong>
               </div>
-              <p className="eyebrow">{mode === 'register' ? 'COMECE A ORGANIZAR O SEU NEGÓCIO' : mode === 'verify' ? 'CONFIRMAÇÃO DE CONTA' : 'BEM-VINDO DE VOLTA'}</p>
-              <h2>{mode === 'register' ? 'Crie a sua conta' : mode === 'verify' ? 'Confirme o seu e-mail' : 'Entre na sua conta'}</h2>
+              <p className="eyebrow">{mode === 'register' ? 'COMECE A ORGANIZAR O SEU NEGÓCIO' : mode === 'verify' ? 'CONFIRMAÇÃO DE CONTA' : mode === 'phone' ? 'ACESO POR TELEMÓVEL' : 'BEM-VINDO DE VOLTA'}</p>
+              <h2>{mode === 'register' ? 'Crie a sua conta' : mode === 'verify' ? 'Confirme o seu e-mail' : mode === 'phone' ? 'Entrar com telemóvel' : 'Entre na sua conta'}</h2>
               <p className="auth-description">
                 {mode === 'register'
                   ? 'Crie a sua conta e o primeiro espaço de trabalho.'
                   : mode === 'verify'
                     ? 'Abra o link recebido por e-mail para confirmar a conta. Se não chegar, pode pedir outro.'
-                    : 'Aceda ao seu espaço de trabalho PS-Mobile.'}
+                    : mode === 'phone'
+                      ? 'Enviamos um código por SMS para confirmar o seu número. Não precisa de e-mail.'
+                      : 'Aceda ao seu espaço de trabalho PS-Mobile.'}
               </p>
 
               <form className="auth-form" onSubmit={submit}>
@@ -217,9 +273,32 @@ export function AuthPage({
                   <label htmlFor="workspace-name">Nome do negócio</label>
                   <input id="workspace-name" maxLength={120} minLength={2} onChange={(event) => setWorkspaceName(event.target.value)} required value={workspaceName} />
                 </>}
-                {mode !== 'verify' && <>
-                  <label htmlFor="auth-email">E-mail</label>
-                  <input autoComplete="email" id="auth-email" onChange={(event) => setEmail(event.target.value)} required type="email" value={email} />
+                {mode !== 'verify' && mode !== 'phone' && <>
+                  <label htmlFor="auth-email">{mode === 'login' ? 'E-mail/telemóvel' : 'E-mail'}</label>
+                  <input
+                    autoComplete={mode === 'login' ? 'username' : 'email'}
+                    id="auth-email"
+                    onChange={(event) => setEmail(event.target.value)}
+                    placeholder={mode === 'login' ? 'email@exemplo.com ou 923 456 789' : undefined}
+                    required
+                    type={mode === 'login' ? 'text' : 'email'}
+                    value={email}
+                  />
+                  {mode === 'register' && <>
+                    <label htmlFor="auth-phone-register">Número de telemóvel</label>
+                    <input
+                      autoComplete="tel"
+                      id="auth-phone-register"
+                      inputMode="tel"
+                      maxLength={30}
+                      minLength={9}
+                      onChange={(event) => setPhone(event.target.value)}
+                      placeholder="+244 923 456 789"
+                      required
+                      type="tel"
+                      value={phone}
+                    />
+                  </>}
                   <label htmlFor="auth-password">Palavra-passe</label>
                   <div className="password-field">
                     <input
@@ -236,6 +315,54 @@ export function AuthPage({
                     </button>
                   </div>
                 </>}
+                {mode === 'phone' && <>
+                  <label htmlFor="auth-phone">Número de telemóvel</label>
+                  <input
+                    autoComplete="tel"
+                    disabled={phoneCodeSent}
+                    id="auth-phone"
+                    inputMode="tel"
+                    maxLength={30}
+                    onChange={(event) => setPhone(event.target.value)}
+                    placeholder="+244 923 456 789"
+                    required
+                    type="tel"
+                    value={phone}
+                  />
+                  <label className="check-field"><input checked={phoneCreateAccount} disabled={phoneCodeSent} onChange={(event) => setPhoneCreateAccount(event.target.checked)} type="checkbox" /> Criar uma conta nova</label>
+                  {phoneCreateAccount && <>
+                    <label htmlFor="phone-name">Nome completo</label>
+                    <input disabled={phoneCodeSent} id="phone-name" maxLength={200} minLength={2} onChange={(event) => setPhoneName(event.target.value)} required value={phoneName} />
+                    <label htmlFor="phone-workspace">Nome do negócio</label>
+                    <input disabled={phoneCodeSent} id="phone-workspace" maxLength={120} minLength={2} onChange={(event) => setPhoneWorkspace(event.target.value)} value={phoneWorkspace} />
+                  </>}
+                  {!phoneCodeSent && (
+                    <button className="button button--primary" disabled={busy} onClick={() => void requestPhoneSms()} type="button">
+                      {busy ? 'A enviar…' : 'Enviar código por SMS'} {!busy && <Smartphone size={17} />}
+                    </button>
+                  )}
+                  {phoneCodeSent && <>
+                    {phoneDebugCode && <p className="debug-code">Código de teste: {phoneDebugCode}</p>}
+                    <label htmlFor="phone-code">Código recebido por SMS</label>
+                    <input
+                      autoComplete="one-time-code"
+                      autoFocus
+                      id="phone-code"
+                      inputMode="numeric"
+                      maxLength={6}
+                      onChange={(event) => setPhoneCode(event.target.value.replace(/\D/g, ''))}
+                      pattern="[0-9]{6}"
+                      required
+                      value={phoneCode}
+                    />
+                    <button className="button button--primary" disabled={busy} onClick={() => void verifyPhoneSms()} type="button">
+                      {busy ? 'A verificar…' : 'Confirmar e entrar'} {!busy && <ArrowRight size={17} />}
+                    </button>
+                    <button className="text-button" disabled={busy} onClick={() => { setPhoneCodeSent(false); setPhoneCode(''); setPhoneDebugCode(''); }} type="button">
+                      Alterar número
+                    </button>
+                  </>}
+                </>}
                 {mode === 'verify' && <>
                   {email && <p className="auth-description">Enviámos o link para {email}.</p>}
                   {verificationToken && <>
@@ -243,7 +370,7 @@ export function AuthPage({
                     <input id="verification-token" onChange={(event) => setVerificationToken(event.target.value)} required value={verificationToken} />
                   </>}
                 </>}
-                {mode !== 'verify' && (
+                {mode !== 'verify' && mode !== 'phone' && (
                   <button className="button button--primary" disabled={busy} type="submit">
                     {busy ? 'A processar…' : mode === 'register' ? 'Criar conta' : 'Iniciar sessão'}
                     {!busy && <ArrowRight size={17} />}
@@ -260,20 +387,20 @@ export function AuthPage({
                 />
               )}
 
-              {(mode === 'login' || mode === 'verify') && (
+              {mode === 'verify' && (
                 <button className="text-button auth-resend" disabled={busy || !email.trim()} onClick={() => void resendVerification()} type="button">
                   Reenviar e-mail de confirmação
                 </button>
               )}
               {mode !== 'verify' ? (
                 <p className="auth-switch">
-                  {mode === 'login' ? 'Ainda não tem uma conta?' : 'Já tem uma conta?'}
-                  <button type="button" onClick={() => { setMode(mode === 'login' ? 'register' : 'login'); setError(''); setNotice(''); }}>
-                    {mode === 'login' ? 'Criar conta' : 'Iniciar sessão'}
+                  {mode === 'login' ? 'Ainda não tem uma conta?' : mode === 'register' ? 'Já tem uma conta?' : 'Prefere usar e-mail?'}
+                  <button type="button" onClick={() => showMode(mode === 'login' ? 'register' : 'login')}>
+                    {mode === 'register' ? 'Iniciar sessão' : mode === 'phone' ? 'Entrar com e-mail' : 'Criar conta'}
                   </button>
                 </p>
               ) : (
-                <button className="text-button auth-switch-button" type="button" onClick={() => setMode('login')}>
+                <button className="text-button auth-switch-button" type="button" onClick={() => showMode('login')}>
                   Voltar ao início de sessão
                 </button>
               )}

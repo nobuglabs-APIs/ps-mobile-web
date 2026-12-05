@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Archive, Boxes, Camera, Edit3, ImagePlus, Plus, Search, Star, Trash2, Upload } from 'lucide-react';
-import { adjustStock, createProduct, deactivateProduct, deleteProductImage, listProductImages, listProducts, setProductImageCover, updateProduct, uploadProductImages, type Product, type ProductImage, type ProductInput } from '../../api/psMobile';
-import { Feedback, formatMoney, PageHeading } from '../../components/feedback/Feedback';
+import { Boxes, Camera, Edit3, History, ImagePlus, PackagePlus, Plus, Search, Star, Trash2, Upload, X } from 'lucide-react';
+import { adjustStock, createProduct, deactivateProduct, deleteProductImage, listProductImages, listProductHistory, listProducts, setProductImageCover, updateProduct, uploadProductImages, type Product, type ProductHistoryEntry, type ProductImage, type ProductInput } from '../../api/psMobile';
+import { Feedback, formatDate, formatMoney, PageHeading } from '../../components/feedback/Feedback';
 import { mediaUrl } from '../../api/client';
 
 const newProduct = (): ProductInput => ({
+  kind: 'product',
   name: '',
   code: '',
   price_cents: 0,
@@ -18,6 +19,44 @@ const newProduct = (): ProductInput => ({
   tax_exemption_code: '',
 });
 
+const toInputAmount = (cents?: number | null) => ((cents ?? 0) / 100).toFixed(2);
+const toCountText = (value?: number | null) => String(value ?? 0);
+
+const normalizeNumber = (value: string) => {
+  let cleaned = value.replace(/[^\d.,]/g, '');
+  if (cleaned.includes(',') && cleaned.includes('.')) {
+    const decimal = cleaned.lastIndexOf(',') > cleaned.lastIndexOf('.') ? ',' : '.';
+    cleaned = cleaned.replace(decimal === ',' ? /\./g : /,/g, '').replace(decimal, '.');
+  } else {
+    const separator = cleaned.includes(',') ? ',' : cleaned.includes('.') ? '.' : '';
+    if (separator) {
+      const parts = cleaned.split(separator);
+      if (parts.length === 2 && parts[1].length === 3 && parts[0].length <= 3) cleaned = parts.join('');
+      else if (separator === ',') cleaned = cleaned.replace(',', '.');
+    }
+  }
+  return Number(cleaned);
+};
+
+const parseAmount = (value: string) => {
+  const parsed = normalizeNumber(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+};
+
+const parseCount = (value: string) => {
+  const parsed = normalizeNumber(value);
+  return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+};
+
+const historyActionLabels: Record<string, string> = {
+  'product.created': 'Produto criado',
+  'product.updated': 'Produto atualizado',
+  'product.pinned': 'Destacado em venda rápida',
+  'product.unpinned': 'Removido da venda rápida',
+  'product.deactivated': 'Produto desativado',
+  'product.stock_adjusted': 'Stock ajustado',
+};
+
 export function ProductsPage({
   workspaceId,
   currency,
@@ -30,10 +69,24 @@ export function ProductsPage({
   const [products, setProducts] = useState<Product[]>([]);
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Product | null>(null);
+  const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ProductInput>(newProduct());
+  const [priceText, setPriceText] = useState(() => toInputAmount(newProduct().price_cents));
+  const [costText, setCostText] = useState(() => toInputAmount(newProduct().cost_cents));
+  const [taxText, setTaxText] = useState(() => toInputAmount(newProduct().tax_percentage_bps));
+  const [minStockText, setMinStockText] = useState(() => toCountText(newProduct().min_stock));
+  const [initialStockText, setInitialStockText] = useState(() => toCountText(newProduct().initial_stock));
   const [selectedImages, setSelectedImages] = useState<File[]>([]);
   const [existingImages, setExistingImages] = useState<ProductImage[]>([]);
-  const [stockDelta, setStockDelta] = useState<Record<string, string>>({});
+  const [historyProduct, setHistoryProduct] = useState<Product | null>(null);
+  const [history, setHistory] = useState<ProductHistoryEntry[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [stockProduct, setStockProduct] = useState<Product | null>(null);
+  const [stockMode, setStockMode] = useState<'in' | 'out' | 'set'>('in');
+  const [stockQtyText, setStockQtyText] = useState('0');
+  const [stockNote, setStockNote] = useState('');
+  const [stockError, setStockError] = useState('');
+  const [stockBusy, setStockBusy] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -56,35 +109,82 @@ export function ProductsPage({
 
   useEffect(() => { void load(); }, [workspaceId]);
 
+  useEffect(() => {
+    if (!historyProduct) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setHistoryProduct(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [historyProduct]);
+
+  useEffect(() => {
+    if (!stockProduct) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setStockProduct(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [stockProduct]);
+
   const filtered = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
     return products.filter((product) => !term || product.name.toLocaleLowerCase().includes(term) || product.code?.toLocaleLowerCase().includes(term));
   }, [products, search]);
 
-  const startCreate = () => {
+  const stockCurrent = stockProduct?.stock_quantity ?? 0;
+  const stockTyped = normalizeNumber(stockQtyText);
+  const stockQty = Number.isFinite(stockTyped) ? Math.floor(stockTyped) : 0;
+  const stockPreview = stockMode === 'in' ? stockCurrent + stockQty : stockMode === 'out' ? stockCurrent - stockQty : stockQty;
+
+  const resetForm = () => {
+    const fresh = newProduct();
     setEditing(null);
-    setForm(newProduct());
+    setForm(fresh);
+    setPriceText(toInputAmount(fresh.price_cents));
+    setCostText(toInputAmount(fresh.cost_cents));
+    setTaxText(toInputAmount(fresh.tax_percentage_bps));
+    setMinStockText(toCountText(fresh.min_stock));
+    setInitialStockText(toCountText(fresh.initial_stock));
     setSelectedImages([]);
     setExistingImages([]);
+  };
+
+  const startCreate = () => {
+    resetForm();
     setError('');
     setNotice('');
+    setFormOpen(true);
+  };
+
+  const closeForm = () => {
+    resetForm();
+    setFormOpen(false);
+    setError('');
   };
 
   const startEdit = (product: Product) => {
+    resetForm();
     setEditing(product);
+    setFormOpen(true);
     setForm({
       name: product.name,
       code: product.code || '',
       price_cents: product.price_cents,
-      cost_cents: product.cost_cents,
-      track_stock: product.track_stock,
-      min_stock: product.min_stock,
+      cost_cents: product.cost_cents ?? 0,
+      track_stock: product.track_stock ?? false,
+      min_stock: product.min_stock ?? 0,
       initial_stock: 0,
       pinned: product.pinned,
       tax_code: product.tax_code,
       tax_percentage_bps: product.tax_percentage_bps,
       tax_exemption_code: product.tax_exemption_code || '',
     });
+    setPriceText(toInputAmount(product.price_cents));
+    setCostText(toInputAmount(product.cost_cents));
+    setTaxText(toInputAmount(product.tax_percentage_bps));
+    setMinStockText(toCountText(product.min_stock));
+    setInitialStockText('0');
     setSelectedImages([]);
     void listProductImages(workspaceId, product.id)
       .then(setExistingImages)
@@ -109,12 +209,11 @@ export function ProductsPage({
         const saved = editing
           ? await updateProduct(workspaceId, editing.id, payload)
           : await createProduct(workspaceId, payload);
-        setEditing(saved);
         if (selectedImages.length) {
           await uploadProductImages(workspaceId, saved.id, selectedImages);
         }
         setNotice(editing ? 'Produto atualizado.' : 'Produto adicionado ao catálogo.');
-        startCreate();
+        closeForm();
         await load();
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : 'Não foi possível guardar o produto.');
@@ -174,30 +273,94 @@ export function ProductsPage({
     }
   };
 
-  const changeStock = async (product: Product) => {
-    const delta = Number(stockDelta[product.id]);
-    if (!Number.isSafeInteger(delta) || delta === 0) {
-      setError('Indique uma variação de stock diferente de zero.');
-      return;
-    }
+  const openStock = (product: Product) => {
+    setStockProduct(product);
+    setStockMode('in');
+    setStockQtyText('0');
+    setStockNote('');
+    setStockError('');
     setError('');
     setNotice('');
-    try {
-      const updated = await adjustStock(workspaceId, product.id, {
-        delta,
-        reason: delta > 0 ? 'purchase' : 'adjustment',
-        note: 'Atualização efetuada no catálogo PS Faturas',
-      });
-      setProducts((items) => items.map((item) => item.id === updated.id ? updated : item));
-      setStockDelta((items) => ({ ...items, [product.id]: '' }));
-      setNotice(`Stock de “${product.name}” atualizado.`);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível ajustar o stock.');
+  };
+
+  const closeStock = () => {
+    setStockProduct(null);
+    setStockQtyText('0');
+    setStockNote('');
+    setStockError('');
+  };
+
+  const submitStock = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!stockProduct) return;
+    const current = stockProduct.stock_quantity ?? 0;
+    const parsed = normalizeNumber(stockQtyText);
+    const qty = Number.isFinite(parsed) ? Math.floor(parsed) : Number.NaN;
+    if (!Number.isFinite(qty) || qty < 0) {
+      setStockError('Indique uma quantidade válida.');
+      return;
     }
+    if (stockMode !== 'set' && qty <= 0) {
+      setStockError('Indique uma quantidade maior que zero.');
+      return;
+    }
+    const delta = stockMode === 'in' ? qty : stockMode === 'out' ? -qty : qty - current;
+    if (delta === 0) {
+      setStockError('O stock já corresponde a esse valor.');
+      return;
+    }
+    if (current + delta < 0) {
+      setStockError('Não há stock suficiente para esta saída.');
+      return;
+    }
+    void (async () => {
+      setStockBusy(true);
+      setStockError('');
+      setNotice('');
+      try {
+        const updated = await adjustStock(workspaceId, stockProduct.id, {
+          delta,
+          reason: stockMode === 'in' ? 'purchase' : 'adjustment',
+          note: stockNote.trim() || undefined,
+        });
+        setProducts((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+        setNotice(`Stock de ${updated.name} atualizado para ${updated.stock_quantity ?? 0} un.`);
+        closeStock();
+      } catch (reason) {
+        setStockError(reason instanceof Error ? reason.message : 'Não foi possível ajustar o stock.');
+      } finally {
+        setStockBusy(false);
+      }
+    })();
   };
 
   const setField = <K extends keyof ProductInput>(key: K, value: ProductInput[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
+  };
+
+  const openHistory = async (product: Product) => {
+    setHistoryProduct(product);
+    setHistory([]);
+    setHistoryLoading(true);
+    setError('');
+    try {
+      setHistory(await listProductHistory(workspaceId, product.id));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Não foi possível carregar o histórico.');
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const historyDetails = (entry: ProductHistoryEntry) => {
+    const details = entry.details;
+    const lines: string[] = [];
+    if (typeof details.name === 'string') lines.push(`Nome: ${details.name}`);
+    if (typeof details.price_cents === 'number') lines.push(`Preço: ${formatMoney(details.price_cents, currency)}`);
+    if (typeof details.initial_stock === 'number' && details.initial_stock > 0) lines.push(`Stock inicial: ${details.initial_stock}`);
+    if (typeof details.delta === 'number') lines.push(`Variação: ${details.delta > 0 ? '+' : ''}${details.delta} un.`);
+    if (typeof details.stock_quantity === 'number') lines.push(`Stock final: ${details.stock_quantity}`);
+    return lines;
   };
 
   return (
@@ -211,13 +374,13 @@ export function ProductsPage({
       {error && <Feedback message={error} />}
       {notice && <Feedback kind="success" message={notice} />}
 
-      {canManage && <section className="surface-card product-editor">
+      {canManage && formOpen && <section className="surface-card product-editor">
         <div className="section-heading">
           <div>
             <h2>{editing ? 'Editar produto' : 'Adicionar ao catálogo'}</h2>
             <p>Os valores são guardados no PS-Mobile e utilizados no cálculo das vendas.</p>
           </div>
-          {editing && <button className="button button--subtle" type="button" onClick={startCreate}>Cancelar edição</button>}
+          <button className="button button--subtle" type="button" onClick={closeForm}>{editing ? 'Cancelar edição' : 'Cancelar'}</button>
         </div>
         <form className="form-grid" onSubmit={save}>
           <div className="form-field form-field--wide product-image-editor">
@@ -256,10 +419,10 @@ export function ProductsPage({
             <input maxLength={64} onChange={(event) => setField('code', event.target.value)} value={form.code || ''} />
           </Field>
           <Field label={`Preço (${currency})`}>
-            <input min={0} onChange={(event) => setField('price_cents', Math.round(Number(event.target.value || 0) * 100))} required step="0.01" type="number" value={(form.price_cents / 100).toFixed(2)} />
+            <input inputMode="decimal" onChange={(event) => { setPriceText(event.target.value); setField('price_cents', Math.round(parseAmount(event.target.value) * 100)); }} onBlur={() => setPriceText(toInputAmount(form.price_cents))} required type="text" value={priceText} />
           </Field>
-          <Field label={`Custo (${currency})`}>
-            <input min={0} onChange={(event) => setField('cost_cents', Math.round(Number(event.target.value || 0) * 100))} step="0.01" type="number" value={(form.cost_cents / 100).toFixed(2)} />
+          <Field label={`preço de Compra (${currency})`}>
+            <input inputMode="decimal" onChange={(event) => { setCostText(event.target.value); setField('cost_cents', Math.round(parseAmount(event.target.value) * 100)); }} onBlur={() => setCostText(toInputAmount(form.cost_cents))} type="text" value={costText} />
           </Field>
           <Field label="Código fiscal">
             <select onChange={(event) => setField('tax_code', event.target.value)} value={form.tax_code}>
@@ -269,13 +432,13 @@ export function ProductsPage({
             </select>
           </Field>
           <Field label="IVA (%)">
-            <input max={100} min={0} onChange={(event) => setField('tax_percentage_bps', Math.round(Number(event.target.value || 0) * 100))} step="0.01" type="number" value={(form.tax_percentage_bps / 100).toFixed(2)} />
+            <input inputMode="decimal" onChange={(event) => { setTaxText(event.target.value); setField('tax_percentage_bps', Math.round(parseAmount(event.target.value) * 100)); }} onBlur={() => setTaxText(toInputAmount(form.tax_percentage_bps))} type="text" value={taxText} />
           </Field>
           <Field label="Stock mínimo">
-            <input disabled={!form.track_stock} min={0} onChange={(event) => setField('min_stock', Number(event.target.value || 0))} type="number" value={form.min_stock} />
+            <input inputMode="numeric" onChange={(event) => { setMinStockText(event.target.value); setField('min_stock', parseCount(event.target.value)); }} onBlur={() => setMinStockText(toCountText(form.min_stock))} type="text" value={minStockText} />
           </Field>
           {!editing && <Field label="Stock inicial">
-            <input disabled={!form.track_stock} min={0} onChange={(event) => setField('initial_stock', Number(event.target.value || 0))} type="number" value={form.initial_stock} />
+            <input inputMode="numeric" onChange={(event) => { setInitialStockText(event.target.value); setField('initial_stock', parseCount(event.target.value)); }} onBlur={() => setInitialStockText(toCountText(form.initial_stock))} type="text" value={initialStockText} />
           </Field>}
           <label className="check-field"><input checked={form.track_stock} onChange={(event) => setField('track_stock', event.target.checked)} type="checkbox" /> Controlar stock</label>
           <label className="check-field"><input checked={form.pinned} onChange={(event) => setField('pinned', event.target.checked)} type="checkbox" /> Destacar em venda rápida</label>
@@ -296,15 +459,15 @@ export function ProductsPage({
               <thead><tr><th>Produto</th><th>Preço</th><th>IVA</th><th>Stock</th><th>Estado</th>{canManage && <th><span className="sr-only">Ações</span></th>}</tr></thead>
               <tbody>
                 {filtered.map((product) => {
-                  const low = product.track_stock && product.stock_quantity <= product.min_stock;
+                  const low = product.track_stock === true && (product.stock_quantity ?? 0) <= (product.min_stock ?? 0);
                   return (
                     <tr key={product.id}>
                       <td><span className="product-table-identity">{product.cover_url ? <img alt="" src={mediaUrl(product.cover_url) || undefined} /> : <span className="product-table-placeholder"><Boxes size={16} /></span>}<span><span className="table-primary">{product.name}</span><small className="table-secondary">{product.code || 'Sem código'}{product.image_count > 0 ? ` · ${product.image_count} ${product.image_count === 1 ? 'imagem' : 'imagens'}` : ''}</small></span></span></td>
                       <td>{formatMoney(product.price_cents, currency)}</td>
                       <td>{product.tax_percentage_bps / 100}% · {product.tax_code}</td>
-                      <td>{product.track_stock ? <><span className={`status-pill${low ? ' status-pill--warning' : ' status-pill--success'}`}>{product.stock_quantity} un.</span>{canManage && <div className="stock-adjust"><input aria-label={`Variação do stock de ${product.name}`} onChange={(event) => setStockDelta((items) => ({ ...items, [product.id]: event.target.value }))} placeholder="+/-" type="number" value={stockDelta[product.id] || ''} /><button className="icon-button" onClick={() => void changeStock(product)} title="Aplicar ajuste de stock" type="button"><Archive size={15} /></button></div>}</> : <span className="status-pill">Sem controlo</span>}</td>
+                      <td>{product.track_stock ? <span className={`status-pill${low ? ' status-pill--warning' : ' status-pill--success'}`}>{product.stock_quantity ?? 0} un.</span> : <span className="status-pill">Sem controlo</span>}</td>
                       <td>{product.pinned ? <span className="status-pill status-pill--blue">Venda rápida</span> : <span className="table-secondary">Normal</span>}</td>
-                      {canManage && <td><div className="table-actions"><button className="icon-button" onClick={() => startEdit(product)} title={`Editar ${product.name}`} type="button"><Edit3 size={16} /></button><button className="icon-button icon-button--danger" onClick={() => void archive(product)} title={`Desativar ${product.name}`} type="button"><Trash2 size={16} /></button></div></td>}
+                      {canManage && <td><div className="table-actions">{product.track_stock && <button aria-label={`Ajustar stock de ${product.name}`} className="icon-button" onClick={() => openStock(product)} title="Ajustar stock" type="button"><PackagePlus size={16} /></button>}<button aria-label={`Histórico de ${product.name}`} className="icon-button" onClick={() => void openHistory(product)} title="Histórico" type="button"><History size={16} /></button><button className="icon-button" onClick={() => startEdit(product)} title={`Editar ${product.name}`} type="button"><Edit3 size={16} /></button><button className="icon-button icon-button--danger" onClick={() => void archive(product)} title={`Desativar ${product.name}`} type="button"><Trash2 size={16} /></button></div></td>}
                     </tr>
                   );
                 })}
@@ -313,6 +476,59 @@ export function ProductsPage({
           </div>
         ) : <div className="empty-state"><span><Boxes size={20} /></span><strong>{search ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search ? 'Altere os termos da pesquisa.' : 'Adicione o primeiro produto para começar a registar vendas.'}</p></div>}
       </section>
+
+      {historyProduct && <div aria-label={`Histórico de ${historyProduct.name}`} aria-modal="true" className="modal-backdrop" onClick={() => setHistoryProduct(null)} role="dialog">
+        <div className="dialog-card product-history-dialog" onClick={(event) => event.stopPropagation()}>
+          <div className="invoice-create-dialog__heading">
+            <div><h2>Histórico do produto</h2><p>{historyProduct.name}</p></div>
+            <button aria-label="Fechar" className="icon-button" onClick={() => setHistoryProduct(null)} type="button"><X size={17} /></button>
+          </div>
+          {historyLoading ? <p className="form-hint">A carregar histórico…</p> : history.length ? (
+            <div className="product-history-list">
+              {history.map((entry) => (
+                <div className="product-history-item" key={entry.id}>
+                  <span className="product-history-item__dot" />
+                  <div>
+                    <strong>{historyActionLabels[entry.action] || entry.action}</strong>
+                    <span>{entry.actor_name || 'Utilizador'} · {formatDate(entry.created_at)}</span>
+                    {historyDetails(entry).map((line) => <small key={line}>{line}</small>)}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : <p className="form-hint">Ainda não há ações registadas para este produto.</p>}
+        </div>
+      </div>}
+
+      {stockProduct && <div aria-label={`Ajustar stock de ${stockProduct.name}`} aria-modal="true" className="modal-backdrop" onClick={closeStock} role="dialog">
+        <div className="dialog-card" onClick={(event) => event.stopPropagation()}>
+          <div className="invoice-create-dialog__heading">
+            <div><h2>Ajustar stock</h2><p>{stockProduct.name} · {stockCurrent} un. em stock</p></div>
+            <button aria-label="Fechar" className="icon-button" onClick={closeStock} type="button"><X size={17} /></button>
+          </div>
+          {stockError && <Feedback message={stockError} />}
+          <form className="form-grid form-grid--compact" onSubmit={submitStock}>
+            <Field label="Operação" wide>
+              <select onChange={(event) => setStockMode(event.target.value as 'in' | 'out' | 'set')} value={stockMode}>
+                <option value="in">Entrada (compra)</option>
+                <option value="out">Saída</option>
+                <option value="set">Acerto por contagem</option>
+              </select>
+            </Field>
+            <Field label={stockMode === 'set' ? 'Stock final (un.)' : 'Quantidade (un.)'}>
+              <input inputMode="numeric" onChange={(event) => setStockQtyText(event.target.value)} type="text" value={stockQtyText} />
+            </Field>
+            <Field label="Nota (opcional)">
+              <input maxLength={200} onChange={(event) => setStockNote(event.target.value)} value={stockNote} />
+            </Field>
+            <p className="form-hint form-field--wide">Stock final previsto: {stockPreview} un.</p>
+            <div className="form-actions">
+              <button className="button button--subtle" onClick={closeStock} type="button">Cancelar</button>
+              <button className="button button--primary" disabled={stockBusy} type="submit">{stockBusy ? 'A ajustar…' : 'Confirmar ajuste'}</button>
+            </div>
+          </form>
+        </div>
+      </div>}
     </div>
   );
 }
