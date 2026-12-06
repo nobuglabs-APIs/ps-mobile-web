@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Edit3, Plus, Search, Trash2, Wrench } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Edit3, Plus, Search, Tags, Trash2, Wrench } from 'lucide-react';
 import {
   createService,
   deactivateService,
@@ -9,6 +9,8 @@ import {
   type ServiceInput,
 } from '../../api/psMobile';
 import { Feedback, formatDate, formatMoney, PageHeading } from '../../components/feedback/Feedback';
+import { CategoriesModal } from '../catalog/CategoriesModal';
+import { CategorySelect } from '../catalog/CategorySelect';
 
 const newService = (): ServiceInput => ({
   name: '',
@@ -52,6 +54,8 @@ export function ServicesPage({
   canManage: boolean;
 }) {
   const [services, setServices] = useState<Service[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Service | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -80,8 +84,28 @@ export function ServicesPage({
 
   const filtered = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
-    return services.filter((service) => !term || service.name.toLocaleLowerCase().includes(term) || service.code?.toLocaleLowerCase().includes(term));
-  }, [services, search]);
+    return services.filter((service) => {
+      const matchesSearch = !term || service.name.toLocaleLowerCase().includes(term) || service.code?.toLocaleLowerCase().includes(term);
+      const matchesCategory = categoryFilter === 'all'
+        || (categoryFilter === 'none' ? !service.category_id : service.category_id === categoryFilter);
+      return matchesSearch && matchesCategory;
+    });
+  }, [services, search, categoryFilter]);
+
+  const grouped = useMemo(() => {
+    const groups = new Map<string, { id: string | null; name: string; items: Service[] }>();
+    for (const service of filtered) {
+      const key = service.category_id ?? '__none__';
+      const group = groups.get(key) ?? { id: service.category_id, name: service.category_name ?? 'Sem categoria', items: [] };
+      group.items.push(service);
+      groups.set(key, group);
+    }
+    return [...groups.values()].sort((a, b) => {
+      if (!a.id) return 1;
+      if (!b.id) return -1;
+      return a.name.localeCompare(b.name, 'pt');
+    });
+  }, [filtered]);
 
   const resetForm = () => {
     const fresh = newService();
@@ -111,6 +135,7 @@ export function ServicesPage({
     setForm({
       name: service.name,
       code: service.code || '',
+      category_id: service.category_id || undefined,
       price_cents: service.price_cents,
       tax_code: service.tax_code,
       tax_percentage_bps: service.tax_percentage_bps,
@@ -191,6 +216,17 @@ export function ServicesPage({
           <Field label="Código / referência">
             <input maxLength={64} onChange={(event) => setField('code', event.target.value)} value={form.code || ''} />
           </Field>
+          <div className="form-field">
+            <span>Categoria</span>
+            <CategorySelect
+              ariaLabel="Categoria do serviço"
+              leadingOptions={[{ value: '', label: 'Sem categoria' }]}
+              onChange={(value) => setField('category_id', value || undefined)}
+              value={form.category_id || ''}
+              valueLabel={editing?.category_name}
+              workspaceId={workspaceId}
+            />
+          </div>
           <Field label={`Preço (${currency})`}>
             <input inputMode="decimal" onChange={(event) => { setPriceText(event.target.value); setField('price_cents', Math.round(parseAmount(event.target.value) * 100)); }} onBlur={() => setPriceText(toInputAmount(form.price_cents))} required type="text" value={priceText} />
           </Field>
@@ -216,27 +252,51 @@ export function ServicesPage({
       <section className="surface-card">
         <div className="section-heading section-heading--wrap">
           <div><h2>Catálogo ativo <span className="count-pill">{services.length}</span></h2><p>Serviços disponíveis para registo de vendas.</p></div>
-          <label className="search-field"><Search size={17} /><input aria-label="Pesquisar serviços" onChange={(event) => setSearch(event.target.value)} placeholder="Pesquisar por nome ou código" value={search} /></label>
+          <div className="catalog-toolbar">
+            <CategorySelect
+              ariaLabel="Filtrar por categoria"
+              leadingOptions={[{ value: 'all', label: 'Todas as categorias' }, { value: 'none', label: 'Sem categoria' }]}
+              onChange={setCategoryFilter}
+              placeholder="Todas as categorias"
+              value={categoryFilter}
+              workspaceId={workspaceId}
+            />
+            {canManage && <button className="button button--subtle" onClick={() => setCategoriesOpen(true)} type="button"><Tags size={16} /> Categorias</button>}
+            <label className="search-field"><Search size={17} /><input aria-label="Pesquisar serviços" onChange={(event) => setSearch(event.target.value)} placeholder="Pesquisar por nome ou código" value={search} /></label>
+          </div>
         </div>
         {loading ? <div className="loading-panel">A carregar serviços…</div> : filtered.length ? (
           <div className="table-scroll">
             <table className="data-table">
               <thead><tr><th>Serviço</th><th>Preço</th><th>IVA</th><th>Criado</th>{canManage && <th><span className="sr-only">Ações</span></th>}</tr></thead>
               <tbody>
-                {filtered.map((service) => (
-                  <tr key={service.id}>
-                    <td><span className="product-table-identity"><span className="product-table-placeholder"><Wrench size={16} /></span><span><span className="table-primary">{service.name}</span><small className="table-secondary">{service.code || 'Sem código'}</small></span></span></td>
-                    <td>{formatMoney(service.price_cents, currency)}</td>
-                    <td>{service.tax_percentage_bps / 100}% · {service.tax_code}</td>
-                    <td>{formatDate(service.created_at)}</td>
-                    {canManage && <td><div className="table-actions"><button className="icon-button" onClick={() => startEdit(service)} title={`Editar ${service.name}`} type="button"><Edit3 size={16} /></button><button className="icon-button icon-button--danger" onClick={() => void archive(service)} title={`Desativar ${service.name}`} type="button"><Trash2 size={16} /></button></div></td>}
-                  </tr>
+                {grouped.map((group) => (
+                  <Fragment key={group.id ?? '__none__'}>
+                    <tr className="category-group-row">
+                      <td colSpan={canManage ? 5 : 4}><span><strong>{group.name}</strong><small>{group.items.length} {group.items.length === 1 ? 'item' : 'itens'}</small></span></td>
+                    </tr>
+                    {group.items.map((service) => (
+                      <tr key={service.id}>
+                        <td><span className="product-table-identity"><span className="product-table-placeholder"><Wrench size={16} /></span><span><span className="table-primary">{service.name}</span><small className="table-secondary">{service.code || 'Sem código'}</small></span></span></td>
+                        <td>{formatMoney(service.price_cents, currency)}</td>
+                        <td>{service.tax_percentage_bps / 100}% · {service.tax_code}</td>
+                        <td>{formatDate(service.created_at)}</td>
+                        {canManage && <td><div className="table-actions"><button className="icon-button" onClick={() => startEdit(service)} title={`Editar ${service.name}`} type="button"><Edit3 size={16} /></button><button className="icon-button icon-button--danger" onClick={() => void archive(service)} title={`Desativar ${service.name}`} type="button"><Trash2 size={16} /></button></div></td>}
+                      </tr>
+                    ))}
+                  </Fragment>
                 ))}
               </tbody>
             </table>
           </div>
-        ) : <div className="empty-state"><span><Wrench size={20} /></span><strong>{search ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search ? 'Altere os termos da pesquisa.' : 'Adicione o primeiro serviço para o incluir nas vendas.'}</p></div>}
+        ) : <div className="empty-state"><span><Wrench size={20} /></span><strong>{search || categoryFilter !== 'all' ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search || categoryFilter !== 'all' ? 'Altere os termos ou filtros.' : 'Adicione o primeiro serviço para o incluir nas vendas.'}</p></div>}
       </section>
+
+      {categoriesOpen && <CategoriesModal
+        workspaceId={workspaceId}
+        onClose={() => setCategoriesOpen(false)}
+        onChanged={() => { void load(); }}
+      />}
     </div>
   );
 }

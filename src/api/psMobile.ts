@@ -58,11 +58,26 @@ export type Workspace = {
   created_at: string;
 };
 
+export type Category = {
+  id: string;
+  name: string;
+  product_count: number;
+  service_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CategoryInput = {
+  name: string;
+};
+
 export type Product = {
   id: string;
   kind: 'product' | 'service';
   name: string;
   code: string | null;
+  category_id: string | null;
+  category_name: string | null;
   price_cents: number;
   cost_cents: number | null;
   track_stock: boolean | null;
@@ -156,6 +171,7 @@ export type ProductInput = {
   kind?: 'product' | 'service';
   name: string;
   code?: string;
+  category_id?: string;
   price_cents: number;
   cost_cents?: number;
   track_stock?: boolean;
@@ -514,6 +530,32 @@ export function verifyEmailChange(token: string) {
 
 export function getSummary(workspaceId: string) {
   return request<Summary>(`/workspaces/${workspaceId}/reports/summary`);
+}
+
+export function listCategories(workspaceId: string, q = '', page = 1, perPage = 50) {
+  const search = new URLSearchParams({ page: String(page), per_page: String(perPage) });
+  if (q.trim()) search.set('q', q.trim());
+  return request<Page<Category>>(`/workspaces/${workspaceId}/categories?${search}`);
+}
+
+export function createCategory(workspaceId: string, input: CategoryInput) {
+  return request<Category>(`/workspaces/${workspaceId}/categories`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function updateCategory(workspaceId: string, id: string, input: CategoryInput) {
+  return request<Category>(`/workspaces/${workspaceId}/categories/${id}`, {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export function deleteCategory(workspaceId: string, id: string) {
+  return request<void>(`/workspaces/${workspaceId}/categories/${id}`, {
+    method: 'DELETE',
+  });
 }
 
 export function listProducts(workspaceId: string, page = 1, kind?: 'product' | 'service') {
