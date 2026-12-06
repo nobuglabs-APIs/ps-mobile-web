@@ -558,10 +558,24 @@ export function deleteCategory(workspaceId: string, id: string) {
   });
 }
 
-export function listProducts(workspaceId: string, page = 1, kind?: 'product' | 'service') {
-  const search = new URLSearchParams({ page: String(page), per_page: '100' });
+export type CatalogListOptions = {
+  page?: number;
+  perPage?: number;
+  q?: string;
+  category?: string;
+  kind?: 'product' | 'service';
+};
+
+function catalogSearch({ page = 1, perPage = 100, q, category, kind }: CatalogListOptions) {
+  const search = new URLSearchParams({ page: String(page), per_page: String(perPage) });
   if (kind) search.set('kind', kind);
-  return request<Page<Product>>(`/workspaces/${workspaceId}/products?${search}`);
+  if (q?.trim()) search.set('q', q.trim());
+  if (category && category !== 'all') search.set('category_id', category);
+  return search;
+}
+
+export function listProducts(workspaceId: string, options: CatalogListOptions = {}) {
+  return request<Page<Product>>(`/workspaces/${workspaceId}/products?${catalogSearch(options)}`);
 }
 
 export function createProduct(workspaceId: string, input: ProductInput) {
@@ -618,9 +632,8 @@ export function getPurchase(workspaceId: string, id: string) {
   return request<PurchaseDetail>(`/workspaces/${workspaceId}/purchases/${id}`);
 }
 
-export function listServices(workspaceId: string, page = 1) {
-  const search = new URLSearchParams({ page: String(page), per_page: '100' });
-  return request<Page<Service>>(`/workspaces/${workspaceId}/services?${search}`);
+export function listServices(workspaceId: string, options: Omit<CatalogListOptions, 'kind'> = {}) {
+  return request<Page<Service>>(`/workspaces/${workspaceId}/services?${catalogSearch(options)}`);
 }
 
 export function createService(workspaceId: string, input: ServiceInput) {

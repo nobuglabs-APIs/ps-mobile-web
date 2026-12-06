@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Boxes, Camera, Edit3, History, ImagePlus, PackagePlus, Plus, Search, Star, Tags, Trash2, Upload, X } from 'lucide-react';
+import { Boxes, Camera, ChevronLeft, ChevronRight, Edit3, History, ImagePlus, PackagePlus, Plus, Search, Star, Tags, Trash2, Upload, X } from 'lucide-react';
 import { adjustStock, createProduct, deactivateProduct, deleteProductImage, listProductImages, listProductHistory, listProducts, setProductImageCover, updateProduct, uploadProductImages, type Product, type ProductHistoryEntry, type ProductImage, type ProductInput } from '../../api/psMobile';
 import { Feedback, formatDate, formatMoney, PageHeading } from '../../components/feedback/Feedback';
 import { mediaUrl } from '../../api/client';
@@ -21,6 +21,7 @@ const newProduct = (): ProductInput => ({
   tax_exemption_code: '',
 });
 
+const PAGE_SIZE = 3;
 const toInputAmount = (cents?: number | null) => ((cents ?? 0) / 100).toFixed(2);
 const toCountText = (value?: number | null) => String(value ?? 0);
 
@@ -72,6 +73,10 @@ export function ProductsPage({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Product | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ProductInput>(newProduct());
@@ -98,20 +103,39 @@ export function ProductsPage({
   const selectedPreviews = useMemo(() => selectedImages.map((file) => ({ file, url: URL.createObjectURL(file) })), [selectedImages]);
   useEffect(() => () => selectedPreviews.forEach(({ url }) => URL.revokeObjectURL(url)), [selectedPreviews]);
 
-  const load = async () => {
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [search]);
+
+  useEffect(() => {
+    let active = true;
     setError('');
     setLoading(true);
-    try {
-      const page = await listProducts(workspaceId);
-      setProducts(page.items);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível carregar o catálogo.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { void load(); }, [workspaceId]);
+    listProducts(workspaceId, { page, perPage: PAGE_SIZE, q: debouncedSearch, category: categoryFilter })
+      .then((result) => {
+        if (!active) return;
+        if (!result.items.length && result.total > 0 && page > 1) {
+          setPage(page - 1);
+          return;
+        }
+        setProducts(result.items);
+        setTotal(result.total);
+      })
+      .catch((reason) => {
+        if (!active) return;
+        setProducts([]);
+        setTotal(0);
+        setError(reason instanceof Error ? reason.message : 'Não foi possível carregar o catálogo.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [workspaceId, page, debouncedSearch, categoryFilter, reloadKey]);
 
   useEffect(() => {
     if (!historyProduct) return;
@@ -131,19 +155,9 @@ export function ProductsPage({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [stockProduct]);
 
-  const filtered = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase();
-    return products.filter((product) => {
-      const matchesSearch = !term || product.name.toLocaleLowerCase().includes(term) || product.code?.toLocaleLowerCase().includes(term);
-      const matchesCategory = categoryFilter === 'all'
-        || (categoryFilter === 'none' ? !product.category_id : product.category_id === categoryFilter);
-      return matchesSearch && matchesCategory;
-    });
-  }, [products, search, categoryFilter]);
-
   const grouped = useMemo(() => {
     const groups = new Map<string, { id: string | null; name: string; items: Product[] }>();
-    for (const product of filtered) {
+    for (const product of products) {
       const key = product.category_id ?? '__none__';
       const group = groups.get(key) ?? { id: product.category_id, name: product.category_name ?? 'Sem categoria', items: [] };
       group.items.push(product);
@@ -154,7 +168,11 @@ export function ProductsPage({
       if (!b.id) return -1;
       return a.name.localeCompare(b.name, 'pt');
     });
-  }, [filtered]);
+  }, [products]);
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const firstItem = total ? (page - 1) * PAGE_SIZE + 1 : 0;
+  const lastItem = Math.min(page * PAGE_SIZE, total);
 
   const stockCurrent = stockProduct?.stock_quantity ?? 0;
   const stockTyped = normalizeNumber(stockQtyText);
@@ -239,7 +257,7 @@ export function ProductsPage({
         }
         setNotice(editing ? 'Produto atualizado.' : 'Produto adicionado ao catálogo.');
         closeForm();
-        await load();
+        setReloadKey((key) => key + 1);
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : 'Não foi possível guardar o produto.');
       } finally {
@@ -266,7 +284,7 @@ export function ProductsPage({
       await deleteProductImage(workspaceId, editing.id, image.id);
       setExistingImages(await listProductImages(workspaceId, editing.id));
       setNotice('Imagem removida.');
-      await load();
+      setReloadKey((key) => key + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível remover a imagem.');
     }
@@ -279,7 +297,7 @@ export function ProductsPage({
       await setProductImageCover(workspaceId, editing.id, image.id);
       setExistingImages(await listProductImages(workspaceId, editing.id));
       setNotice('Imagem de capa atualizada.');
-      await load();
+      setReloadKey((key) => key + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível atualizar a capa.');
     }
@@ -291,8 +309,8 @@ export function ProductsPage({
     setNotice('');
     try {
       await deactivateProduct(workspaceId, product.id);
-      setProducts((items) => items.filter((item) => item.id !== product.id));
       setNotice('Produto desativado; o histórico de vendas foi mantido.');
+      setReloadKey((key) => key + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível desativar o produto.');
     }
@@ -486,12 +504,12 @@ export function ProductsPage({
 
       <section className="surface-card">
         <div className="section-heading section-heading--wrap">
-          <div><h2>Catálogo ativo <span className="count-pill">{products.length}</span></h2><p>Produtos disponíveis para registo de vendas.</p></div>
+          <div><h2>Catálogo ativo <span className="count-pill">{total}</span></h2><p>Produtos disponíveis para registo de vendas.</p></div>
           <div className="catalog-toolbar">
             <CategorySelect
               ariaLabel="Filtrar por categoria"
               leadingOptions={[{ value: 'all', label: 'Todas as categorias' }, { value: 'none', label: 'Sem categoria' }]}
-              onChange={setCategoryFilter}
+              onChange={(value) => { setCategoryFilter(value); setPage(1); }}
               placeholder="Todas as categorias"
               value={categoryFilter}
               workspaceId={workspaceId}
@@ -500,7 +518,8 @@ export function ProductsPage({
             <label className="search-field"><Search size={17} /><input aria-label="Pesquisar produtos" onChange={(event) => setSearch(event.target.value)} placeholder="Pesquisar por nome ou código" value={search} /></label>
           </div>
         </div>
-        {loading ? <div className="loading-panel">A carregar produtos…</div> : filtered.length ? (
+        {loading ? <div className="loading-panel">A carregar produtos…</div> : products.length ? (
+          <>
           <div className="table-scroll">
             <table className="data-table">
               <thead><tr><th>Produto</th><th>Preço</th><th>IVA</th><th>Stock</th><th>Estado</th>{canManage && <th><span className="sr-only">Ações</span></th>}</tr></thead>
@@ -508,7 +527,7 @@ export function ProductsPage({
                 {grouped.map((group) => (
                   <Fragment key={group.id ?? '__none__'}>
                     <tr className="category-group-row">
-                      <td colSpan={canManage ? 6 : 5}><span><strong>{group.name}</strong><small>{group.items.length} {group.items.length === 1 ? 'item' : 'itens'}</small></span></td>
+                      <td colSpan={canManage ? 6 : 5}><span><strong>{group.name}</strong><small>{group.items.length} {group.items.length === 1 ? 'item' : 'itens'}{total > PAGE_SIZE ? ' nesta página' : ''}</small></span></td>
                     </tr>
                     {group.items.map((product) => {
                       const low = product.track_stock === true && (product.stock_quantity ?? 0) <= (product.min_stock ?? 0);
@@ -528,13 +547,22 @@ export function ProductsPage({
               </tbody>
             </table>
           </div>
-        ) : <div className="empty-state"><span><Boxes size={20} /></span><strong>{search || categoryFilter !== 'all' ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search || categoryFilter !== 'all' ? 'Altere os termos ou filtros.' : 'Adicione o primeiro produto para começar a registar vendas.'}</p></div>}
+          <div className="catalog-pagination">
+            <span>A mostrar {firstItem}–{lastItem} de {total}</span>
+            <div className="catalog-pagination__actions">
+              <button aria-label="Página anterior" className="button button--subtle" disabled={loading || page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))} type="button"><ChevronLeft size={15} /></button>
+              <span>Página {page} de {totalPages}</span>
+              <button aria-label="Página seguinte" className="button button--subtle" disabled={loading || page >= totalPages} onClick={() => setPage((current) => current + 1)} type="button"><ChevronRight size={15} /></button>
+            </div>
+          </div>
+          </>
+        ) : <div className="empty-state"><span><Boxes size={20} /></span><strong>{debouncedSearch || categoryFilter !== 'all' ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{debouncedSearch || categoryFilter !== 'all' ? 'Altere os termos ou filtros.' : 'Adicione o primeiro produto para começar a registar vendas.'}</p></div>}
       </section>
 
       {categoriesOpen && <CategoriesModal
         workspaceId={workspaceId}
         onClose={() => setCategoriesOpen(false)}
-        onChanged={() => { void load(); }}
+        onChanged={() => { setReloadKey((key) => key + 1); }}
       />}
 
       {historyProduct && <div aria-label={`Histórico de ${historyProduct.name}`} aria-modal="true" className="modal-backdrop" onClick={() => setHistoryProduct(null)} role="dialog">

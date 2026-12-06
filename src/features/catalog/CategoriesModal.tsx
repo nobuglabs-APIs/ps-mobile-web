@@ -9,7 +9,7 @@ import {
 } from '../../api/psMobile';
 import { Feedback } from '../../components/feedback/Feedback';
 
-const PAGE_SIZE = 3;
+const PAGE_SIZE = 10;
 
 export function CategoriesModal({
   workspaceId,
