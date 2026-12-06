@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Boxes, Camera, Edit3, History, ImagePlus, PackagePlus, Plus, Search, Star, Trash2, Upload, X } from 'lucide-react';
+import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import { Boxes, Camera, Edit3, History, ImagePlus, PackagePlus, Plus, Search, Star, Tags, Trash2, Upload, X } from 'lucide-react';
 import { adjustStock, createProduct, deactivateProduct, deleteProductImage, listProductImages, listProductHistory, listProducts, setProductImageCover, updateProduct, uploadProductImages, type Product, type ProductHistoryEntry, type ProductImage, type ProductInput } from '../../api/psMobile';
 import { Feedback, formatDate, formatMoney, PageHeading } from '../../components/feedback/Feedback';
 import { mediaUrl } from '../../api/client';
+import { CategoriesModal } from '../catalog/CategoriesModal';
+import { CategorySelect } from '../catalog/CategorySelect';
 
 const newProduct = (): ProductInput => ({
   kind: 'product',
@@ -67,6 +69,8 @@ export function ProductsPage({
   canManage: boolean;
 }) {
   const [products, setProducts] = useState<Product[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<Product | null>(null);
   const [formOpen, setFormOpen] = useState(false);
@@ -129,8 +133,28 @@ export function ProductsPage({
 
   const filtered = useMemo(() => {
     const term = search.trim().toLocaleLowerCase();
-    return products.filter((product) => !term || product.name.toLocaleLowerCase().includes(term) || product.code?.toLocaleLowerCase().includes(term));
-  }, [products, search]);
+    return products.filter((product) => {
+      const matchesSearch = !term || product.name.toLocaleLowerCase().includes(term) || product.code?.toLocaleLowerCase().includes(term);
+      const matchesCategory = categoryFilter === 'all'
+        || (categoryFilter === 'none' ? !product.category_id : product.category_id === categoryFilter);
+      return matchesSearch && matchesCategory;
+    });
+  }, [products, search, categoryFilter]);
+
+  const grouped = useMemo(() => {
+    const groups = new Map<string, { id: string | null; name: string; items: Product[] }>();
+    for (const product of filtered) {
+      const key = product.category_id ?? '__none__';
+      const group = groups.get(key) ?? { id: product.category_id, name: product.category_name ?? 'Sem categoria', items: [] };
+      group.items.push(product);
+      groups.set(key, group);
+    }
+    return [...groups.values()].sort((a, b) => {
+      if (!a.id) return 1;
+      if (!b.id) return -1;
+      return a.name.localeCompare(b.name, 'pt');
+    });
+  }, [filtered]);
 
   const stockCurrent = stockProduct?.stock_quantity ?? 0;
   const stockTyped = normalizeNumber(stockQtyText);
@@ -170,6 +194,7 @@ export function ProductsPage({
     setForm({
       name: product.name,
       code: product.code || '',
+      category_id: product.category_id || undefined,
       price_cents: product.price_cents,
       cost_cents: product.cost_cents ?? 0,
       track_stock: product.track_stock ?? false,
@@ -418,6 +443,17 @@ export function ProductsPage({
           <Field label="Código / referência">
             <input maxLength={64} onChange={(event) => setField('code', event.target.value)} value={form.code || ''} />
           </Field>
+          <div className="form-field">
+            <span>Categoria</span>
+            <CategorySelect
+              ariaLabel="Categoria do produto"
+              leadingOptions={[{ value: '', label: 'Sem categoria' }]}
+              onChange={(value) => setField('category_id', value || undefined)}
+              value={form.category_id || ''}
+              valueLabel={editing?.category_name}
+              workspaceId={workspaceId}
+            />
+          </div>
           <Field label={`Preço (${currency})`}>
             <input inputMode="decimal" onChange={(event) => { setPriceText(event.target.value); setField('price_cents', Math.round(parseAmount(event.target.value) * 100)); }} onBlur={() => setPriceText(toInputAmount(form.price_cents))} required type="text" value={priceText} />
           </Field>
@@ -451,31 +487,55 @@ export function ProductsPage({
       <section className="surface-card">
         <div className="section-heading section-heading--wrap">
           <div><h2>Catálogo ativo <span className="count-pill">{products.length}</span></h2><p>Produtos disponíveis para registo de vendas.</p></div>
-          <label className="search-field"><Search size={17} /><input aria-label="Pesquisar produtos" onChange={(event) => setSearch(event.target.value)} placeholder="Pesquisar por nome ou código" value={search} /></label>
+          <div className="catalog-toolbar">
+            <CategorySelect
+              ariaLabel="Filtrar por categoria"
+              leadingOptions={[{ value: 'all', label: 'Todas as categorias' }, { value: 'none', label: 'Sem categoria' }]}
+              onChange={setCategoryFilter}
+              placeholder="Todas as categorias"
+              value={categoryFilter}
+              workspaceId={workspaceId}
+            />
+            {canManage && <button className="button button--subtle" onClick={() => setCategoriesOpen(true)} type="button"><Tags size={16} /> Categorias</button>}
+            <label className="search-field"><Search size={17} /><input aria-label="Pesquisar produtos" onChange={(event) => setSearch(event.target.value)} placeholder="Pesquisar por nome ou código" value={search} /></label>
+          </div>
         </div>
         {loading ? <div className="loading-panel">A carregar produtos…</div> : filtered.length ? (
           <div className="table-scroll">
             <table className="data-table">
               <thead><tr><th>Produto</th><th>Preço</th><th>IVA</th><th>Stock</th><th>Estado</th>{canManage && <th><span className="sr-only">Ações</span></th>}</tr></thead>
               <tbody>
-                {filtered.map((product) => {
-                  const low = product.track_stock === true && (product.stock_quantity ?? 0) <= (product.min_stock ?? 0);
-                  return (
-                    <tr key={product.id}>
-                      <td><span className="product-table-identity">{product.cover_url ? <img alt="" src={mediaUrl(product.cover_url) || undefined} /> : <span className="product-table-placeholder"><Boxes size={16} /></span>}<span><span className="table-primary">{product.name}</span><small className="table-secondary">{product.code || 'Sem código'}{product.image_count > 0 ? ` · ${product.image_count} ${product.image_count === 1 ? 'imagem' : 'imagens'}` : ''}</small></span></span></td>
-                      <td>{formatMoney(product.price_cents, currency)}</td>
-                      <td>{product.tax_percentage_bps / 100}% · {product.tax_code}</td>
-                      <td>{product.track_stock ? <span className={`status-pill${low ? ' status-pill--warning' : ' status-pill--success'}`}>{product.stock_quantity ?? 0} un.</span> : <span className="status-pill">Sem controlo</span>}</td>
-                      <td>{product.pinned ? <span className="status-pill status-pill--blue">Venda rápida</span> : <span className="table-secondary">Normal</span>}</td>
-                      {canManage && <td><div className="table-actions">{product.track_stock && <button aria-label={`Ajustar stock de ${product.name}`} className="icon-button" onClick={() => openStock(product)} title="Ajustar stock" type="button"><PackagePlus size={16} /></button>}<button aria-label={`Histórico de ${product.name}`} className="icon-button" onClick={() => void openHistory(product)} title="Histórico" type="button"><History size={16} /></button><button className="icon-button" onClick={() => startEdit(product)} title={`Editar ${product.name}`} type="button"><Edit3 size={16} /></button><button className="icon-button icon-button--danger" onClick={() => void archive(product)} title={`Desativar ${product.name}`} type="button"><Trash2 size={16} /></button></div></td>}
+                {grouped.map((group) => (
+                  <Fragment key={group.id ?? '__none__'}>
+                    <tr className="category-group-row">
+                      <td colSpan={canManage ? 6 : 5}><span><strong>{group.name}</strong><small>{group.items.length} {group.items.length === 1 ? 'item' : 'itens'}</small></span></td>
                     </tr>
-                  );
-                })}
+                    {group.items.map((product) => {
+                      const low = product.track_stock === true && (product.stock_quantity ?? 0) <= (product.min_stock ?? 0);
+                      return (
+                        <tr key={product.id}>
+                          <td><span className="product-table-identity">{product.cover_url ? <img alt="" src={mediaUrl(product.cover_url) || undefined} /> : <span className="product-table-placeholder"><Boxes size={16} /></span>}<span><span className="table-primary">{product.name}</span><small className="table-secondary">{product.code || 'Sem código'}{product.image_count > 0 ? ` · ${product.image_count} ${product.image_count === 1 ? 'imagem' : 'imagens'}` : ''}</small></span></span></td>
+                          <td>{formatMoney(product.price_cents, currency)}</td>
+                          <td>{product.tax_percentage_bps / 100}% · {product.tax_code}</td>
+                          <td>{product.track_stock ? <span className={`status-pill${low ? ' status-pill--warning' : ' status-pill--success'}`}>{product.stock_quantity ?? 0} un.</span> : <span className="status-pill">Sem controlo</span>}</td>
+                          <td>{product.pinned ? <span className="status-pill status-pill--blue">Venda rápida</span> : <span className="table-secondary">Normal</span>}</td>
+                          {canManage && <td><div className="table-actions">{product.track_stock && <button aria-label={`Ajustar stock de ${product.name}`} className="icon-button" onClick={() => openStock(product)} title="Ajustar stock" type="button"><PackagePlus size={16} /></button>}<button aria-label={`Histórico de ${product.name}`} className="icon-button" onClick={() => void openHistory(product)} title="Histórico" type="button"><History size={16} /></button><button className="icon-button" onClick={() => startEdit(product)} title={`Editar ${product.name}`} type="button"><Edit3 size={16} /></button><button className="icon-button icon-button--danger" onClick={() => void archive(product)} title={`Desativar ${product.name}`} type="button"><Trash2 size={16} /></button></div></td>}
+                        </tr>
+                      );
+                    })}
+                  </Fragment>
+                ))}
               </tbody>
             </table>
           </div>
-        ) : <div className="empty-state"><span><Boxes size={20} /></span><strong>{search ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search ? 'Altere os termos da pesquisa.' : 'Adicione o primeiro produto para começar a registar vendas.'}</p></div>}
+        ) : <div className="empty-state"><span><Boxes size={20} /></span><strong>{search || categoryFilter !== 'all' ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search || categoryFilter !== 'all' ? 'Altere os termos ou filtros.' : 'Adicione o primeiro produto para começar a registar vendas.'}</p></div>}
       </section>
+
+      {categoriesOpen && <CategoriesModal
+        workspaceId={workspaceId}
+        onClose={() => setCategoriesOpen(false)}
+        onChanged={() => { void load(); }}
+      />}
 
       {historyProduct && <div aria-label={`Histórico de ${historyProduct.name}`} aria-modal="true" className="modal-backdrop" onClick={() => setHistoryProduct(null)} role="dialog">
         <div className="dialog-card product-history-dialog" onClick={(event) => event.stopPropagation()}>
