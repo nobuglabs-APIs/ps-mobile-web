@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
-import { Edit3, Plus, Search, Tags, Trash2, Wrench } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Edit3, Plus, Search, Tags, Trash2, Wrench } from 'lucide-react';
 import {
   createService,
   deactivateService,
@@ -21,6 +21,7 @@ const newService = (): ServiceInput => ({
   tax_exemption_code: '',
 });
 
+const PAGE_SIZE = 25;
 const toInputAmount = (value: number) => (value / 100).toFixed(2);
 
 const normalizeNumber = (value: string) => {
@@ -57,6 +58,10 @@ export function ServicesPage({
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [categoriesOpen, setCategoriesOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [total, setTotal] = useState(0);
+  const [reloadKey, setReloadKey] = useState(0);
   const [editing, setEditing] = useState<Service | null>(null);
   const [formOpen, setFormOpen] = useState(false);
   const [form, setForm] = useState<ServiceInput>(newService());
@@ -67,34 +72,43 @@ export function ServicesPage({
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
 
-  const load = async () => {
+  useEffect(() => {
+    const timeout = window.setTimeout(() => {
+      setDebouncedSearch(search.trim());
+      setPage(1);
+    }, 300);
+    return () => window.clearTimeout(timeout);
+  }, [search]);
+
+  useEffect(() => {
+    let active = true;
     setError('');
     setLoading(true);
-    try {
-      const page = await listServices(workspaceId);
-      setServices(page.items);
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'Não foi possível carregar os serviços.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => { void load(); }, [workspaceId]);
-
-  const filtered = useMemo(() => {
-    const term = search.trim().toLocaleLowerCase();
-    return services.filter((service) => {
-      const matchesSearch = !term || service.name.toLocaleLowerCase().includes(term) || service.code?.toLocaleLowerCase().includes(term);
-      const matchesCategory = categoryFilter === 'all'
-        || (categoryFilter === 'none' ? !service.category_id : service.category_id === categoryFilter);
-      return matchesSearch && matchesCategory;
-    });
-  }, [services, search, categoryFilter]);
+    listServices(workspaceId, { page, perPage: PAGE_SIZE, q: debouncedSearch, category: categoryFilter })
+      .then((result) => {
+        if (!active) return;
+        if (!result.items.length && result.total > 0 && page > 1) {
+          setPage(page - 1);
+          return;
+        }
+        setServices(result.items);
+        setTotal(result.total);
+      })
+      .catch((reason) => {
+        if (!active) return;
+        setServices([]);
+        setTotal(0);
+        setError(reason instanceof Error ? reason.message : 'Não foi possível carregar os serviços.');
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => { active = false; };
+  }, [workspaceId, page, debouncedSearch, categoryFilter, reloadKey]);
 
   const grouped = useMemo(() => {
     const groups = new Map<string, { id: string | null; name: string; items: Service[] }>();
-    for (const service of filtered) {
+    for (const service of services) {
       const key = service.category_id ?? '__none__';
       const group = groups.get(key) ?? { id: service.category_id, name: service.category_name ?? 'Sem categoria', items: [] };
       group.items.push(service);
@@ -105,7 +119,11 @@ export function ServicesPage({
       if (!b.id) return -1;
       return a.name.localeCompare(b.name, 'pt');
     });
-  }, [filtered]);
+  }, [services]);
+
+  const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+  const firstItem = total ? (page - 1) * PAGE_SIZE + 1 : 0;
+  const lastItem = Math.min(page * PAGE_SIZE, total);
 
   const resetForm = () => {
     const fresh = newService();
@@ -164,7 +182,7 @@ export function ServicesPage({
         else await createService(workspaceId, payload);
         setNotice(editing ? 'Serviço atualizado.' : 'Serviço adicionado ao catálogo.');
         closeForm();
-        await load();
+        setReloadKey((key) => key + 1);
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : 'Não foi possível guardar o serviço.');
       } finally {
@@ -179,8 +197,8 @@ export function ServicesPage({
     setNotice('');
     try {
       await deactivateService(workspaceId, service.id);
-      setServices((items) => items.filter((item) => item.id !== service.id));
       setNotice('Serviço desativado; o histórico de vendas foi mantido.');
+      setReloadKey((key) => key + 1);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Não foi possível desativar o serviço.');
     }
@@ -251,12 +269,12 @@ export function ServicesPage({
 
       <section className="surface-card">
         <div className="section-heading section-heading--wrap">
-          <div><h2>Catálogo ativo <span className="count-pill">{services.length}</span></h2><p>Serviços disponíveis para registo de vendas.</p></div>
+          <div><h2>Catálogo ativo <span className="count-pill">{total}</span></h2><p>Serviços disponíveis para registo de vendas.</p></div>
           <div className="catalog-toolbar">
             <CategorySelect
               ariaLabel="Filtrar por categoria"
               leadingOptions={[{ value: 'all', label: 'Todas as categorias' }, { value: 'none', label: 'Sem categoria' }]}
-              onChange={setCategoryFilter}
+              onChange={(value) => { setCategoryFilter(value); setPage(1); }}
               placeholder="Todas as categorias"
               value={categoryFilter}
               workspaceId={workspaceId}
@@ -265,7 +283,8 @@ export function ServicesPage({
             <label className="search-field"><Search size={17} /><input aria-label="Pesquisar serviços" onChange={(event) => setSearch(event.target.value)} placeholder="Pesquisar por nome ou código" value={search} /></label>
           </div>
         </div>
-        {loading ? <div className="loading-panel">A carregar serviços…</div> : filtered.length ? (
+        {loading ? <div className="loading-panel">A carregar serviços…</div> : services.length ? (
+          <>
           <div className="table-scroll">
             <table className="data-table">
               <thead><tr><th>Serviço</th><th>Preço</th><th>IVA</th><th>Criado</th>{canManage && <th><span className="sr-only">Ações</span></th>}</tr></thead>
@@ -273,7 +292,7 @@ export function ServicesPage({
                 {grouped.map((group) => (
                   <Fragment key={group.id ?? '__none__'}>
                     <tr className="category-group-row">
-                      <td colSpan={canManage ? 5 : 4}><span><strong>{group.name}</strong><small>{group.items.length} {group.items.length === 1 ? 'item' : 'itens'}</small></span></td>
+                      <td colSpan={canManage ? 5 : 4}><span><strong>{group.name}</strong><small>{group.items.length} {group.items.length === 1 ? 'item' : 'itens'}{total > PAGE_SIZE ? ' nesta página' : ''}</small></span></td>
                     </tr>
                     {group.items.map((service) => (
                       <tr key={service.id}>
@@ -289,13 +308,22 @@ export function ServicesPage({
               </tbody>
             </table>
           </div>
-        ) : <div className="empty-state"><span><Wrench size={20} /></span><strong>{search || categoryFilter !== 'all' ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{search || categoryFilter !== 'all' ? 'Altere os termos ou filtros.' : 'Adicione o primeiro serviço para o incluir nas vendas.'}</p></div>}
+          <div className="catalog-pagination">
+            <span>A mostrar {firstItem}–{lastItem} de {total}</span>
+            <div className="catalog-pagination__actions">
+              <button aria-label="Página anterior" className="button button--subtle" disabled={loading || page <= 1} onClick={() => setPage((current) => Math.max(1, current - 1))} type="button"><ChevronLeft size={15} /></button>
+              <span>Página {page} de {totalPages}</span>
+              <button aria-label="Página seguinte" className="button button--subtle" disabled={loading || page >= totalPages} onClick={() => setPage((current) => current + 1)} type="button"><ChevronRight size={15} /></button>
+            </div>
+          </div>
+          </>
+        ) : <div className="empty-state"><span><Wrench size={20} /></span><strong>{debouncedSearch || categoryFilter !== 'all' ? 'Nenhum resultado' : 'O catálogo está vazio'}</strong><p>{debouncedSearch || categoryFilter !== 'all' ? 'Altere os termos ou filtros.' : 'Adicione o primeiro serviço para o incluir nas vendas.'}</p></div>}
       </section>
 
       {categoriesOpen && <CategoriesModal
         workspaceId={workspaceId}
         onClose={() => setCategoriesOpen(false)}
-        onChanged={() => { void load(); }}
+        onChanged={() => { setReloadKey((key) => key + 1); }}
       />}
     </div>
   );
