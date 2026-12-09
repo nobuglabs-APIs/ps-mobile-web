@@ -71,7 +71,7 @@ export function InvoicesPage({ workspaceId }: { workspaceId: string }) {
   );
   const canCreateInvoice = selectedProducts.length > 0
     && Boolean(paymentMethod)
-    && selectedProducts.every((product) => !product.track_stock || quantities[product.id] <= product.stock_quantity);
+    && selectedProducts.every((product) => product.track_stock !== true || quantities[product.id] <= (product.stock_quantity ?? 0));
 
   const load = async () => {
     setError('');
@@ -243,15 +243,15 @@ export function InvoicesPage({ workspaceId }: { workspaceId: string }) {
             <div className="invoice-create-products" aria-label="Artigos">
               {visibleProducts.map((product) => {
                 const quantity = quantities[product.id] || 0;
-                const unavailable = product.track_stock && product.stock_quantity < 1;
+                const unavailable = product.track_stock === true && (product.stock_quantity ?? 0) < 1;
                 return (
                   <div className="invoice-create-product" key={product.id}>
                     <span className="invoice-create-product__icon"><ShoppingCart size={16} /></span>
-                    <span className="invoice-create-product__copy"><strong>{product.name}</strong><small>{formatMoney(product.price_cents)}{product.track_stock ? ` · ${product.stock_quantity} em stock` : ''}</small></span>
+                    <span className="invoice-create-product__copy"><strong>{product.name}</strong><small>{formatMoney(product.price_cents)}{product.track_stock ? ` · ${product.stock_quantity ?? 0} em stock` : ''}</small></span>
                     <div className="quantity-stepper">
                       <button aria-label={`Diminuir ${product.name}`} disabled={quantity < 1 || busy} onClick={() => setQuantities((current) => ({ ...current, [product.id]: quantity - 1 }))} type="button"><Minus size={14} /></button>
                       <span>{quantity}</span>
-                      <button aria-label={`Aumentar ${product.name}`} disabled={unavailable || busy || (product.track_stock && quantity >= product.stock_quantity)} onClick={() => setQuantities((current) => ({ ...current, [product.id]: quantity + 1 }))} type="button"><Plus size={14} /></button>
+                      <button aria-label={`Aumentar ${product.name}`} disabled={unavailable || busy || (product.track_stock === true && quantity >= (product.stock_quantity ?? 0))} onClick={() => setQuantities((current) => ({ ...current, [product.id]: quantity + 1 }))} type="button"><Plus size={14} /></button>
                     </div>
                   </div>
                 );

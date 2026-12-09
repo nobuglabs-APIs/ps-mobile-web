@@ -58,15 +58,31 @@ export type Workspace = {
   created_at: string;
 };
 
-export type Product = {
+export type Category = {
   id: string;
   name: string;
+  product_count: number;
+  service_count: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type CategoryInput = {
+  name: string;
+};
+
+export type Product = {
+  id: string;
+  kind: 'product' | 'service';
+  name: string;
   code: string | null;
+  category_id: string | null;
+  category_name: string | null;
   price_cents: number;
-  cost_cents: number;
-  track_stock: boolean;
-  stock_quantity: number;
-  min_stock: number;
+  cost_cents: number | null;
+  track_stock: boolean | null;
+  stock_quantity: number | null;
+  min_stock: number | null;
   pinned: boolean;
   is_active: boolean;
   cover_url: string | null;
@@ -74,6 +90,51 @@ export type Product = {
   tax_code: string;
   tax_percentage_bps: number;
   tax_exemption_code: string | null;
+  created_at: string;
+};
+
+export type Service = Product;
+
+export type ServiceInput = ProductInput;
+
+export type PurchaseItem = {
+  id: string;
+  product_id: string;
+  product_name: string;
+  product_code: string | null;
+  quantity: number;
+  unit_cost_cents: number;
+  line_total_cents: number;
+};
+
+export type Purchase = {
+  id: string;
+  supplier_name: string;
+  document_number: string | null;
+  purchase_date: string;
+  note: string | null;
+  total_cents: number;
+  created_by: string;
+  created_by_name: string | null;
+  item_count: number;
+  created_at: string;
+};
+
+export type PurchaseDetail = Purchase & { items: PurchaseItem[] };
+
+export type PurchaseInput = {
+  supplier_name: string;
+  document_number?: string;
+  purchase_date?: string;
+  note?: string;
+  items: Array<{ product_id: string; quantity: number; unit_cost_cents: number }>;
+};
+
+export type ProductHistoryEntry = {
+  id: string;
+  action: string;
+  actor_name: string | null;
+  details: Record<string, unknown>;
   created_at: string;
 };
 
@@ -107,14 +168,16 @@ export type CustomerInput = {
 };
 
 export type ProductInput = {
+  kind?: 'product' | 'service';
   name: string;
   code?: string;
+  category_id?: string;
   price_cents: number;
-  cost_cents: number;
-  track_stock: boolean;
-  min_stock: number;
-  initial_stock: number;
-  pinned: boolean;
+  cost_cents?: number;
+  track_stock?: boolean;
+  min_stock?: number;
+  initial_stock?: number;
+  pinned?: boolean;
   tax_code: string;
   tax_percentage_bps: number;
   tax_exemption_code?: string;
@@ -134,7 +197,9 @@ export type Sale = {
 };
 
 export type SaleItem = {
-  product_id: string;
+  product_id: string | null;
+  service_id: string | null;
+  item_type: 'product' | 'service';
   product_name: string;
   product_code: string;
   quantity: number;
@@ -301,14 +366,15 @@ type Registration = {
   user_id: string;
   workspace_id: string;
   tokens: TokenResponse;
+  email_verified: boolean;
   email_verification_token?: string;
 };
 
-export function login(email: string, password: string) {
+export function login(identifier: string, password: string) {
   return request<TokenResponse | LoginChallenge>('/auth/login', {
     method: 'POST',
     authenticated: false,
-    body: { email, password },
+    body: { identifier, password },
   });
 }
 
@@ -346,6 +412,7 @@ export function verifyLogin(challenge_id: string, code: string) {
 export function register(input: {
   full_name: string;
   email: string;
+  phone?: string;
   password: string;
   workspace_name: string;
   referral_code?: string;
@@ -370,6 +437,41 @@ export function resendEmailVerification(email: string) {
     method: 'POST',
     authenticated: false,
     body: { email },
+  });
+}
+
+export type PhoneCodeResponse = {
+  message: string;
+  expires_in_secs: number;
+  debug_code?: string;
+};
+
+export type PhoneAuthResponse = {
+  user_id: string;
+  workspace_id: string | null;
+  is_new_user: boolean;
+  tokens: TokenResponse;
+};
+
+export function requestPhoneCode(phone: string) {
+  return request<PhoneCodeResponse>('/auth/phone/request-code', {
+    method: 'POST',
+    authenticated: false,
+    body: { phone },
+  });
+}
+
+export function verifyPhone(input: {
+  phone: string;
+  code: string;
+  full_name?: string;
+  workspace_name?: string;
+  referral_code?: string;
+}) {
+  return request<PhoneAuthResponse | LoginChallenge>('/auth/phone/verify', {
+    method: 'POST',
+    authenticated: false,
+    body: input,
   });
 }
 
@@ -430,10 +532,50 @@ export function getSummary(workspaceId: string) {
   return request<Summary>(`/workspaces/${workspaceId}/reports/summary`);
 }
 
-export function listProducts(workspaceId: string, page = 1) {
-  return request<Page<Product>>(
-    `/workspaces/${workspaceId}/products?page=${page}&per_page=100`,
-  );
+export function listCategories(workspaceId: string, q = '', page = 1, perPage = 50) {
+  const search = new URLSearchParams({ page: String(page), per_page: String(perPage) });
+  if (q.trim()) search.set('q', q.trim());
+  return request<Page<Category>>(`/workspaces/${workspaceId}/categories?${search}`);
+}
+
+export function createCategory(workspaceId: string, input: CategoryInput) {
+  return request<Category>(`/workspaces/${workspaceId}/categories`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function updateCategory(workspaceId: string, id: string, input: CategoryInput) {
+  return request<Category>(`/workspaces/${workspaceId}/categories/${id}`, {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export function deleteCategory(workspaceId: string, id: string) {
+  return request<void>(`/workspaces/${workspaceId}/categories/${id}`, {
+    method: 'DELETE',
+  });
+}
+
+export type CatalogListOptions = {
+  page?: number;
+  perPage?: number;
+  q?: string;
+  category?: string;
+  kind?: 'product' | 'service';
+};
+
+function catalogSearch({ page = 1, perPage = 100, q, category, kind }: CatalogListOptions) {
+  const search = new URLSearchParams({ page: String(page), per_page: String(perPage) });
+  if (kind) search.set('kind', kind);
+  if (q?.trim()) search.set('q', q.trim());
+  if (category && category !== 'all') search.set('category_id', category);
+  return search;
+}
+
+export function listProducts(workspaceId: string, options: CatalogListOptions = {}) {
+  return request<Page<Product>>(`/workspaces/${workspaceId}/products?${catalogSearch(options)}`);
 }
 
 export function createProduct(workspaceId: string, input: ProductInput) {
@@ -464,6 +606,53 @@ export function adjustStock(
   return request<Product>(`/workspaces/${workspaceId}/products/${id}/stock`, {
     method: 'POST',
     body: input,
+  });
+}
+
+export function listProductHistory(workspaceId: string, id: string) {
+  return request<ProductHistoryEntry[]>(
+    `/workspaces/${workspaceId}/products/${id}/history`,
+  );
+}
+
+export function listPurchases(workspaceId: string, page = 1, q = '') {
+  const search = new URLSearchParams({ page: String(page), per_page: '100' });
+  if (q) search.set('q', q);
+  return request<Page<Purchase>>(`/workspaces/${workspaceId}/purchases?${search}`);
+}
+
+export function createPurchase(workspaceId: string, input: PurchaseInput) {
+  return request<PurchaseDetail>(`/workspaces/${workspaceId}/purchases`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function getPurchase(workspaceId: string, id: string) {
+  return request<PurchaseDetail>(`/workspaces/${workspaceId}/purchases/${id}`);
+}
+
+export function listServices(workspaceId: string, options: Omit<CatalogListOptions, 'kind'> = {}) {
+  return request<Page<Service>>(`/workspaces/${workspaceId}/services?${catalogSearch(options)}`);
+}
+
+export function createService(workspaceId: string, input: ServiceInput) {
+  return request<Service>(`/workspaces/${workspaceId}/services`, {
+    method: 'POST',
+    body: input,
+  });
+}
+
+export function updateService(workspaceId: string, id: string, input: ServiceInput) {
+  return request<Service>(`/workspaces/${workspaceId}/services/${id}`, {
+    method: 'PUT',
+    body: input,
+  });
+}
+
+export function deactivateService(workspaceId: string, id: string) {
+  return request<void>(`/workspaces/${workspaceId}/services/${id}`, {
+    method: 'DELETE',
   });
 }
 
@@ -512,9 +701,10 @@ export function listSales(workspaceId: string, page = 1) {
 export function createSale(
   workspaceId: string,
   input: {
-    items: Array<{ product_id: string; quantity: number }>;
+    items: Array<{ product_id?: string; service_id?: string; quantity: number }>;
     payment_method: string;
     customer_id?: string;
+    doc_type?: 'invoice' | 'receipt';
   },
   idempotencyKey?: string,
 ) {
@@ -574,12 +764,22 @@ export function listCashSessions(workspaceId: string) {
   return request<Page<CashSession>>(`/workspaces/${workspaceId}/cash/sessions?per_page=50`);
 }
 
+export type MemberPermission =
+  | 'manage_catalog'
+  | 'adjust_stock'
+  | 'cancel_sale'
+  | 'view_all_sales'
+  | 'view_reports'
+  | 'invite_sellers';
+
 export type WorkspaceMember = {
   user_id: string;
   full_name: string;
   email: string | null;
+  phone: string | null;
   role: 'owner' | 'manager' | 'seller';
   is_active: boolean;
+  permissions: MemberPermission[];
 };
 
 export type Invitation = {
@@ -590,13 +790,25 @@ export type Invitation = {
   created_at: string;
   accepted_at: string | null;
   revoked_at: string | null;
+  permissions: MemberPermission[];
 };
 
 export function listWorkspaceMembers(workspaceId: string) {
   return request<WorkspaceMember[]>(`/workspaces/${workspaceId}/members`);
 }
 
-export function updateWorkspaceMember(workspaceId: string, id: string, input: { role?: 'manager' | 'seller'; is_active?: boolean }) {
+export function createWorkspaceMember(workspaceId: string, input: {
+  full_name: string;
+  email?: string;
+  phone?: string;
+  password: string;
+  role: 'manager' | 'seller';
+  permissions?: MemberPermission[];
+}) {
+  return request<WorkspaceMember>(`/workspaces/${workspaceId}/members`, { method: 'POST', body: input });
+}
+
+export function updateWorkspaceMember(workspaceId: string, id: string, input: { role?: 'manager' | 'seller'; is_active?: boolean; permissions?: MemberPermission[] }) {
   return request<WorkspaceMember>(`/workspaces/${workspaceId}/members/${id}`, { method: 'PATCH', body: input });
 }
 
@@ -604,10 +816,10 @@ export function listInvitations(workspaceId: string) {
   return request<Invitation[]>(`/workspaces/${workspaceId}/invitations`);
 }
 
-export function createInvitation(workspaceId: string, role: 'manager' | 'seller', email?: string) {
+export function createInvitation(workspaceId: string, role: 'manager' | 'seller', email?: string, permissions?: MemberPermission[]) {
   return request<{ id: string; code: string; role: string; expires_at: string }>(`/workspaces/${workspaceId}/invitations`, {
     method: 'POST',
-    body: { role, email },
+    body: { role, email, permissions },
   });
 }
 

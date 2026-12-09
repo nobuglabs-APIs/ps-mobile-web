@@ -11,6 +11,8 @@ export const apiBaseUrl = (
 const ACCESS_TOKEN_KEY = 'ps_mobile_access_token';
 const REFRESH_TOKEN_KEY = 'ps_mobile_refresh_token';
 
+let refreshInFlight: Promise<boolean> | null = null;
+
 export interface TokenResponse {
   access_token: string;
   refresh_token: string;
@@ -111,35 +113,45 @@ async function parseResponse<T>(response: Response): Promise<T> {
 }
 
 async function renewSession(): Promise<boolean> {
+  if (refreshInFlight) return refreshInFlight;
+
   const refreshToken = readRefreshToken();
   if (!refreshToken) return false;
 
-  const renewed = await fetch(`${apiBaseUrl}/auth/refresh`, {
-    method: 'POST',
-    headers: {
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({ refresh_token: refreshToken }),
-  });
+  refreshInFlight = (async () => {
+    try {
+      const renewed = await fetch(`${apiBaseUrl}/auth/refresh`, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ refresh_token: refreshToken }),
+      });
 
-  if (renewed.status === 202) {
-    const challenge = await renewed.json() as LoginChallenge;
-    clearTokens();
-    window.dispatchEvent(new CustomEvent<LoginChallenge>(
-      'ps-mobile:auth-challenge',
-      { detail: challenge },
-    ));
-    throw new SessionChallengeRequiredError(challenge);
-  }
+      if (renewed.status === 202) {
+        const challenge = await renewed.json() as LoginChallenge;
+        clearTokens();
+        window.dispatchEvent(new CustomEvent<LoginChallenge>(
+          'ps-mobile:auth-challenge',
+          { detail: challenge },
+        ));
+        throw new SessionChallengeRequiredError(challenge);
+      }
 
-  if (!renewed.ok) {
-    clearTokens();
-    return false;
-  }
+      if (!renewed.ok) {
+        clearTokens();
+        return false;
+      }
 
-  saveTokens(await renewed.json() as TokenResponse);
-  return true;
+      saveTokens(await renewed.json() as TokenResponse);
+      return true;
+    } finally {
+      refreshInFlight = null;
+    }
+  })();
+
+  return refreshInFlight;
 }
 
 export async function request<T>(

@@ -20,8 +20,8 @@ export default defineConfig({
         scope: '/',
         display: 'standalone',
         orientation: 'any',
-        background_color: '#f5f7fb',
-        theme_color: '#f5f7fb',
+        background_color: '#f4f9ff',
+        theme_color: '#1769e0',
         icons: [
           {
             src: '/brand/ps-mobile.webp',
